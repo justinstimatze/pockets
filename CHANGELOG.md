@@ -1,0 +1,15 @@
+# Changelog
+
+## v0.1.0
+
+First tagged release.
+
+- `pockets grab`, `set`, `get`, `use`, `ls` and `rm`: named values kept as mode-600 files in a
+  private directory, in memory by default (`$XDG_RUNTIME_DIR/pockets`).
+- `grab` moves the clipboard into a pocket and clears the clipboard; `use` puts a value back on it
+  and clears it after `POCKETS_CLEAR_AFTER` seconds (default 45), even if the pocket was removed.
+- The pockets directory must be owned by you and must not be a symlink. Without `XDG_RUNTIME_DIR`,
+  `/run/user/<uid>` is tried before `$TMPDIR` and `/tmp`.
+- Clipboard support for Wayland (`wl-clipboard`), X11 (`xclip`, `xsel`) and macOS.
+- A Claude Code `PreToolUse` hook (`hooks/claude-code-guard.sh`) that blocks Bash commands printing
+  a pocket's value into the transcript.
