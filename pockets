@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# pockets: a named clipboard. Each value sits in its own named pocket, so terminals, scripts and
-# coding agents stop overwriting each other through the one system clipboard.
+# pockets: a named clipboard for keys, tokens and other values you pass between terminals, scripts
+# and coding agents, so they stop overwriting each other through the one system clipboard.
 #
-#   pockets set NAME [VALUE]   store VALUE, or stdin when no VALUE is given
+#   pockets grab NAME          move what is on the system clipboard into a pocket, then clear it
+#   pockets set NAME [VALUE]   store VALUE, or stdin when no VALUE is given (use stdin for secrets)
 #   pockets get NAME           print a value, exactly as stored
-#   pockets use NAME           copy a value to the system clipboard, ready to paste
-#   pockets grab NAME          store what is on the system clipboard now
-#   pockets ls                 list names, sizes and the first line of each
+#   pockets use NAME           copy a value to the system clipboard; cleared again after 45 s
+#   pockets ls                 list names and sizes, never values
 #   pockets rm NAME            delete one pocket
 #   pockets --version
 #
-# Pockets are files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your user, kept in
-# memory and cleared when you log out. Values that look like keys or tokens are refused; keep
-# secrets in a password manager or a mode-600 file.
+# Pockets are mode-600 files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your
+# user, kept in memory and cleared when you log out. POCKETS_CLEAR_AFTER sets the seconds before
+# `use` clears the clipboard (0 leaves it).
 set -euo pipefail
 
 VERSION=dev
@@ -37,33 +37,37 @@ name() {
   printf '%s' "$1"
 }
 
-secret() {
-  printf '%s' "$1" | grep -qE '(sk-ant-|sk-[A-Za-z0-9_-]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)'
+pocket() {
+  local f
+  f=$(dir)/$(name "${1:-}")
+  [ -f "$f" ] || die "no pocket named $1"
+  printf '%s' "$f"
 }
 
 no_tool() { die "no clipboard tool found (install wl-clipboard, xclip or xsel)"; }
 
+# xclip and xsel stay running to serve the selection; their output goes to /dev/null so a caller
+# reading pockets' output is not left waiting on them.
 clip_copy() {
-  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then wl-copy
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then wl-copy >/dev/null 2>&1
   elif command -v pbcopy >/dev/null; then pbcopy
-  elif command -v xclip >/dev/null; then xclip -selection clipboard
-  elif command -v xsel >/dev/null; then xsel --clipboard --input
+  elif command -v xclip >/dev/null; then xclip -selection clipboard >/dev/null 2>&1
+  elif command -v xsel >/dev/null; then xsel --clipboard --input >/dev/null 2>&1
   else no_tool; fi
 }
 
 clip_paste() {
-  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then wl-paste --no-newline
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then wl-paste --no-newline 2>/dev/null
   elif command -v pbpaste >/dev/null; then pbpaste
-  elif command -v xclip >/dev/null; then xclip -o -selection clipboard
-  elif command -v xsel >/dev/null; then xsel --clipboard --output
+  elif command -v xclip >/dev/null; then xclip -o -selection clipboard 2>/dev/null
+  elif command -v xsel >/dev/null; then xsel --clipboard --output 2>/dev/null
   else no_tool; fi
 }
 
 store() {
-  local n=$1 v=$2 d f
-  secret "$v" && die "that looks like a key or token; not stored"
-  d=$(dir); f=$d/$n
-  (umask 077; printf '%s' "$v" > "$f.tmp.$$")
+  local f
+  f=$(dir)/$1
+  (umask 077; printf '%s' "$2" > "$f.tmp.$$")
   mv -f "$f.tmp.$$" "$f"
 }
 
@@ -74,32 +78,35 @@ case "$cmd" in
     if [ $# -gt 0 ]; then v="$*"; else v=$(cat; printf x); v=${v%x}; fi
     store "$n" "$v" ;;
   get)
-    n=$(name "${1:-}"); f=$(dir)/$n
-    [ -f "$f" ] || die "no pocket named $n"
-    cat "$f" ;;
+    cat "$(pocket "${1:-}")" ;;
   use)
-    n=$(name "${1:-}"); f=$(dir)/$n
-    [ -f "$f" ] || die "no pocket named $n"
+    f=$(pocket "${1:-}")
     clip_copy < "$f"
-    echo "pockets: $n is on the clipboard" >&2 ;;
+    t=${POCKETS_CLEAR_AFTER:-45}
+    if [ "$t" -gt 0 ] 2>/dev/null; then
+      # Clear the clipboard later, but only if it still holds this value.
+      ( sleep "$t"; [ "$(clip_paste; printf x)" = "$(cat "$f" 2>/dev/null; printf x)" ] && printf '' | clip_copy ) \
+        </dev/null >/dev/null 2>&1 &
+      echo "pockets: $1 is on the clipboard for ${t}s" >&2
+    else
+      echo "pockets: $1 is on the clipboard" >&2
+    fi ;;
   grab)
     n=$(name "${1:-}")
     v=$(clip_paste; printf x); v=${v%x}
     [ -n "$v" ] || die "the clipboard is empty"
     store "$n" "$v"
-    echo "pockets: stored the clipboard as $n" >&2 ;;
+    printf '' | clip_copy
+    echo "pockets: moved the clipboard into $n (${#v} chars) and cleared it" >&2 ;;
   ls)
     d=$(dir)
     for f in "$d"/*; do
       [ -f "$f" ] || continue
       case "$f" in *.tmp.*) continue ;; esac
-      first=$(head -n 1 "$f" | cut -c1-60)
-      printf '%s\t%s\t%s\n' "${f##*/}" "$(wc -c < "$f" | tr -d ' ')" "$first"
+      printf '%s\t%s\n' "${f##*/}" "$(wc -c < "$f" | tr -d ' ')"
     done ;;
   rm)
-    n=$(name "${1:-}"); f=$(dir)/$n
-    [ -f "$f" ] || die "no pocket named $n"
-    rm -f "$f" ;;
+    rm -f "$(pocket "${1:-}")" ;;
   --version|version) echo "pockets $VERSION" ;;
   -h|--help|help|"") usage ;;
   *) echo "pockets: unknown command $cmd" >&2; usage 1 ;;

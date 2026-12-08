@@ -1,11 +1,14 @@
 # pockets
 
-A named clipboard for the terminal. Each value goes in its own pocket, so terminals, scripts and
-coding agents stop overwriting each other through the one system clipboard.
+A named clipboard for keys, tokens and the other values you pass between terminals, scripts and
+coding agents. Each value goes in its own pocket, so nobody overwrites anybody through the one
+system clipboard.
 
-The system clipboard holds one value for the whole desktop. Run two coding agents, a script and a
-browser at once and whoever copies last wins: the value you meant to paste is gone. `pockets` keeps
-any number of values under names, and touches the system clipboard only at the moment you ask it to.
+The system clipboard holds one value for the whole desktop. Copy an API key from a console, and by
+the time you paste it a coding agent may have copied something else over it, or the key sits there
+for anything to read until the next copy. `pockets grab` moves the key off the clipboard into a named
+pocket and clears the clipboard. From there a script or an agent reads it by name, and the value
+never has to be printed or pasted into a chat.
 
 ## Install
 
@@ -16,52 +19,59 @@ any number of values under names, and touches the system clipboard only at the m
 
 or clone the repository and run `make install` (copies it to `~/.local/bin`, `PREFIX=` to change).
 
-`use` and `grab` need a clipboard tool: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11, and
+`grab` and `use` need a clipboard tool: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11, and
 `pbcopy`/`pbpaste` on macOS, which are built in. Everything else needs only bash.
 
 ## Quickstart
 
-    pockets set deploy-url https://staging.example.com
-    git log -1 --format=%H | pockets set sha
-    pockets get sha                 # print it, to use in another command
-    pockets use deploy-url          # put it on the system clipboard, then paste
-    pockets grab note               # keep whatever you just copied, under a name
-    pockets ls
-    pockets rm note
+Copy a key in a web console, then:
 
-`set` reads stdin when you give no value, and stores it byte for byte, trailing newline included.
-`get` prints it back exactly.
+    pockets grab openai                       # moves it off the clipboard into a pocket
+    OPENAI_API_KEY=$(pockets get openai) ./run-eval.sh
+    pockets get openai > ~/.config/openai/key # or write it where a tool expects it
+    pockets use openai                        # back on the clipboard for 45 s, to paste once
+    pockets ls                                # names and sizes, never values
+    pockets rm openai
+
+`set` stores a value from stdin (`pockets set name < file`, or piped from a command) and keeps it byte
+for byte, trailing newline included. `pockets set name VALUE` also works, but puts the value in your
+shell history, so use stdin for anything secret. `get` prints a value back exactly.
 
 ## With coding agents
 
-Agents running in parallel each tend to reach for the clipboard to hand a value to you or to each
-other. Give them pockets instead. A line like this in your `CLAUDE.md` or `AGENTS.md` is enough:
+Two habits keep a key out of an agent's transcript: the agent never prints it, and nobody pastes it
+into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
-> To hand me a value or pass one to another session, store it with `pockets set <name>` and tell me
-> the name; I'll run `pockets use <name>` when I'm ready to paste. Never write the system clipboard
-> directly.
+> When I copy a key for you, run `pockets grab <name>` and use it as `$(pockets get <name>)` inside
+> the command that needs it. Never print a pocket's value. To hand me a value, `pockets set <name>`
+> and tell me the name. Never write the system clipboard directly.
+
+`pockets ls` shows names and sizes only, so listing pockets is safe in a transcript.
 
 ## Where pockets live
 
-Each pocket is a file named after it in `$POCKETS_DIR`, by default `$XDG_RUNTIME_DIR/pockets`. On
-most Linux systems that is a per-user directory in memory that is cleared when you log out. Without
-`XDG_RUNTIME_DIR` (macOS, for example) the default is `$TMPDIR/pockets-<uid>`. The directory is
-mode 700 and each file 600. Names use letters, digits, dot, dash and underscore.
+Each pocket is a mode-600 file named after it in `$POCKETS_DIR`, by default
+`$XDG_RUNTIME_DIR/pockets`. On most Linux systems that is a per-user directory in memory, cleared
+when you log out. Without `XDG_RUNTIME_DIR` (macOS, for example) the default is
+`$TMPDIR/pockets-<uid>`. Names use letters, digits, dot, dash and underscore.
 
-## Not for secrets
+`use` clears the clipboard after 45 seconds if it still holds the value; set `POCKETS_CLEAR_AFTER`
+to change that, or to 0 to leave it.
 
-`pockets` refuses values that look like API keys, tokens or private keys (Anthropic, OpenAI, GitHub,
-Slack and AWS key patterns, and PEM private keys). A pocket is a plain file any process running as
-you can read, and the pattern check only catches accidents. Keep secrets in a
-password manager.
+## Compared with a password manager
+
+`pass` and other password managers keep secrets encrypted and for good. A pocket is a plaintext file
+in memory, as safe as a mode-600 `.env` file, and gone at logout: a place to hold a key between
+copying it and putting it where it belongs. If a key should live for months, store it in your
+password manager and use pockets only for the hand-off.
 
 ## Development
 
     make test       # runs test.sh against a throwaway directory
     make lint       # shellcheck
 
-`POCKETS_TEST_CLIPBOARD=1 make test` adds a round trip through the real system clipboard, which
-overwrites what is on it.
+`POCKETS_TEST_CLIPBOARD=1 make test` adds tests through the real system clipboard, which overwrite
+what is on it.
 
 ## License
 
