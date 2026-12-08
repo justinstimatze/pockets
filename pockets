@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# pockets: a named clipboard. Each value sits in its own named pocket, so terminals, scripts and
+# coding agents stop overwriting each other through the one system clipboard.
+#
+#   pockets set NAME [VALUE]   store VALUE, or stdin when no VALUE is given
+#   pockets get NAME           print a value, exactly as stored
+#   pockets use NAME           copy a value to the system clipboard, ready to paste
+#   pockets grab NAME          store what is on the system clipboard now
+#   pockets ls                 list names, sizes and the first line of each
+#   pockets rm NAME            delete one pocket
+#   pockets --version
+#
+# Pockets are files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your user, kept in
+# memory and cleared when you log out. Values that look like keys or tokens are refused; keep
+# secrets in a password manager or a mode-600 file.
+set -euo pipefail
+
+VERSION=dev
+
+die() { echo "pockets: $*" >&2; exit 1; }
+usage() { sed -n '/^# pockets:/,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}"; }
+
+dir() {
+  local d=${POCKETS_DIR:-}
+  if [ -z "$d" ]; then
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then d=$XDG_RUNTIME_DIR/pockets
+    else d=${TMPDIR:-/tmp}/pockets-$(id -u); fi
+  fi
+  (umask 077; mkdir -p "$d")
+  chmod 700 "$d"
+  printf '%s' "$d"
+}
+
+name() {
+  [ -n "${1:-}" ] || usage 1
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "names use letters, digits, dot, dash and underscore: $1"
+  printf '%s' "$1"
+}
+
+secret() {
+  printf '%s' "$1" | grep -qE '(sk-ant-|sk-[A-Za-z0-9_-]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)'
+}
+
+no_tool() { die "no clipboard tool found (install wl-clipboard, xclip or xsel)"; }
+
+clip_copy() {
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then wl-copy
+  elif command -v pbcopy >/dev/null; then pbcopy
+  elif command -v xclip >/dev/null; then xclip -selection clipboard
+  elif command -v xsel >/dev/null; then xsel --clipboard --input
+  else no_tool; fi
+}
+
+clip_paste() {
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then wl-paste --no-newline
+  elif command -v pbpaste >/dev/null; then pbpaste
+  elif command -v xclip >/dev/null; then xclip -o -selection clipboard
+  elif command -v xsel >/dev/null; then xsel --clipboard --output
+  else no_tool; fi
+}
+
+store() {
+  local n=$1 v=$2 d f
+  secret "$v" && die "that looks like a key or token; not stored"
+  d=$(dir); f=$d/$n
+  (umask 077; printf '%s' "$v" > "$f.tmp.$$")
+  mv -f "$f.tmp.$$" "$f"
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  set)
+    n=$(name "${1:-}"); shift
+    if [ $# -gt 0 ]; then v="$*"; else v=$(cat; printf x); v=${v%x}; fi
+    store "$n" "$v" ;;
+  get)
+    n=$(name "${1:-}"); f=$(dir)/$n
+    [ -f "$f" ] || die "no pocket named $n"
+    cat "$f" ;;
+  use)
+    n=$(name "${1:-}"); f=$(dir)/$n
+    [ -f "$f" ] || die "no pocket named $n"
+    clip_copy < "$f"
+    echo "pockets: $n is on the clipboard" >&2 ;;
+  grab)
+    n=$(name "${1:-}")
+    v=$(clip_paste; printf x); v=${v%x}
+    [ -n "$v" ] || die "the clipboard is empty"
+    store "$n" "$v"
+    echo "pockets: stored the clipboard as $n" >&2 ;;
+  ls)
+    d=$(dir)
+    for f in "$d"/*; do
+      [ -f "$f" ] || continue
+      case "$f" in *.tmp.*) continue ;; esac
+      first=$(head -n 1 "$f" | cut -c1-60)
+      printf '%s\t%s\t%s\n' "${f##*/}" "$(wc -c < "$f" | tr -d ' ')" "$first"
+    done ;;
+  rm)
+    n=$(name "${1:-}"); f=$(dir)/$n
+    [ -f "$f" ] || die "no pocket named $n"
+    rm -f "$f" ;;
+  --version|version) echo "pockets $VERSION" ;;
+  -h|--help|help|"") usage ;;
+  *) echo "pockets: unknown command $cmd" >&2; usage 1 ;;
+esac
