@@ -8,17 +8,19 @@ most Linux systems) while the system clipboard is wiped. From then on a script o
 `$(pockets get openai)` inside the command that needs it, so the value is never pasted into a chat,
 printed into a transcript or left on the clipboard for the next app to read.
 
-Why not just the clipboard? It holds one value for the whole desktop. A key you copy sits there for
-anything to read until the next copy, and if a coding agent copies something in the meantime, the
-key you meant to paste is gone. Pockets gives every value its own name, and touches the clipboard
-only when you ask.
+The system clipboard alone would not do: it holds one value for the whole desktop. A key you copy
+sits there for anything to read until the next copy, and if a coding agent copies something in the
+meantime, the key you meant to paste is gone. Pockets gives every value its own name, and touches
+the clipboard only when you ask.
 
 ## Quick start
 
-Copy a key in a web console, then:
+`grab` and `use` need a clipboard tool: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11, and
+`pbcopy`/`pbpaste` on macOS, which are built in (see [Install](#install)). With `pockets` on your
+`PATH`, copy a key in a web console, then:
 
     pockets grab openai                       # moves it off the clipboard into a pocket
-    OPENAI_API_KEY=$(pockets get openai) ./run-eval.sh
+    OPENAI_API_KEY=$(pockets get openai) ./your-script.sh
     pockets get openai > ~/.config/openai/key # or write it where a tool expects it
     pockets use openai                        # back on the clipboard for 45 s, to paste once
     pockets ls                                # names and sizes, never values
@@ -37,8 +39,9 @@ lists every command.
     curl -fsSL https://raw.githubusercontent.com/justinstimatze/pockets/main/pockets -o ~/.local/bin/pockets
     chmod +x ~/.local/bin/pockets
 
-or clone the repository and run `make install` (copies it to `~/.local/bin`, `PREFIX=` to change, and
-stamps the version from the git tag).
+or clone the repository and run `make install` (copies it to `~/.local/bin`, `PREFIX=` to change).
+Only `make install` stamps the version from the git tag: a copy fetched with `curl` reports
+`pockets dev` for `pockets --version`.
 
 **Platforms:** Linux (Wayland or X11) and macOS. CI runs the tests on both.
 
@@ -66,9 +69,9 @@ into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
 An instruction gets forgotten, so the repository also ships a Claude Code hook that blocks any Bash
 command printing a pocket's value: a bare `pockets get`, one passed to `echo` or `printf`, sent to
-stderr, or piped into `cat`, `head` and the like. Captured uses (`$(pockets get x)`, `> file`,
-`| some-command`) run as normal. Install it with `make install-hook`, then add it to
-`~/.claude/settings.json`:
+stderr, or piped into `cat`, `head` and the like. Captured uses (`$(pockets get x)`, `> file`, `|
+some-command`) run as normal. The hook is not part of the `curl` install: from a clone of the
+repository, run `make install-hook`, then add it to `~/.claude/settings.json`:
 
     "hooks": { "PreToolUse": [ { "matcher": "Bash",
       "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-guard.sh" } ] } ] }
@@ -79,13 +82,13 @@ it refuses every command that mentions `pockets get`.
 
 ## Where pockets live
 
-Each pocket is a mode-600 file named after it in `$POCKETS_DIR`, by default
-`$XDG_RUNTIME_DIR/pockets`. On most Linux systems that is a per-user directory in memory, cleared
-when you log out (unless lingering is enabled with `loginctl enable-linger`). Without
-`XDG_RUNTIME_DIR`, pockets uses `/run/user/<uid>/pockets` if that directory is yours, then
-`$TMPDIR/pockets-<uid>`, then `/tmp/pockets-<uid>`. On macOS that means `$TMPDIR`, which is on
-disk. The directory must be owned by you and must not be a symlink, or pockets refuses to use it.
-Names use letters, digits, dot, dash and underscore.
+Each pocket is a file named after it, with mode 600 (only you can read or write it), in
+`$POCKETS_DIR`, by default `$XDG_RUNTIME_DIR/pockets`. On most Linux systems that is a per-user
+directory in memory, cleared when you log out (unless lingering is enabled with `loginctl
+enable-linger`). Without `XDG_RUNTIME_DIR`, pockets uses `/run/user/<uid>/pockets` if that directory
+is yours, then `$TMPDIR/pockets-<uid>`, then `/tmp/pockets-<uid>`. On macOS that means `$TMPDIR`,
+which is on disk. The directory must be owned by you and must not be a symlink, or pockets refuses
+to use it. Names use letters, digits, dot, dash and underscore.
 
 `use` clears the clipboard after 45 seconds if it still holds the value; set `POCKETS_CLEAR_AFTER`
 to change that, or to 0 to leave it.
@@ -96,6 +99,11 @@ to change that, or to 0 to leave it.
 in memory, as safe as a mode-600 `.env` file, and gone at logout: a place to hold a key between
 copying it and putting it where it belongs. If a key should live for months, store it in your
 password manager and use pockets only for the hand-off.
+
+## Security
+
+A pocket is a plaintext file, and anything running as you can read it. See
+[SECURITY.md](SECURITY.md) for what pockets protects against and what it does not.
 
 ## Development
 
