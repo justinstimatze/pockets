@@ -48,6 +48,18 @@ into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
 `pockets ls` shows names and sizes only, so listing pockets is safe in a transcript.
 
+An instruction gets forgotten, so the repository also ships a Claude Code hook that blocks any Bash
+command printing a pocket's value: a bare `pockets get`, one passed to `echo` or `printf`, sent to
+stderr, or piped into `cat`, `head` and the like. Captured uses (`$(pockets get x)`, `> file`,
+`| some-command`) run as normal. Install it with `make install-hook`, then add it to
+`~/.claude/settings.json`:
+
+    "hooks": { "PreToolUse": [ { "matcher": "Bash",
+      "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-guard.sh" } ] } ] }
+
+It reads the command text, so it catches the usual ways a value gets printed, not every possible
+one: a script that runs `pockets get` and prints the result is outside what it sees.
+
 ## Where pockets live
 
 Each pocket is a mode-600 file named after it in `$POCKETS_DIR`, by default
