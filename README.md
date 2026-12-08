@@ -14,13 +14,15 @@ never has to be printed or pasted into a chat.
 
 `pockets` is one bash script. Put it on your `PATH`:
 
+    mkdir -p ~/.local/bin
     curl -fsSL https://raw.githubusercontent.com/justinstimatze/pockets/main/pockets -o ~/.local/bin/pockets
     chmod +x ~/.local/bin/pockets
 
 or clone the repository and run `make install` (copies it to `~/.local/bin`, `PREFIX=` to change).
 
 `grab` and `use` need a clipboard tool: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11, and
-`pbcopy`/`pbpaste` on macOS, which are built in. Everything else needs only bash.
+`pbcopy`/`pbpaste` on macOS, which are built in. The Claude Code hook below also needs `jq`.
+Everything else needs only bash.
 
 ## Quickstart
 
@@ -57,15 +59,16 @@ stderr, or piped into `cat`, `head` and the like. Captured uses (`$(pockets get 
     "hooks": { "PreToolUse": [ { "matcher": "Bash",
       "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-guard.sh" } ] } ] }
 
-It reads the command text, so it catches the usual ways a value gets printed, not every possible
-one: a script that runs `pockets get` and prints the result is outside what it sees.
+It reads the command text only. It misses a value captured into a variable and echoed in a later
+command, and a script that calls `pockets get` and prints the result itself. If `jq` is missing,
+it refuses every command that mentions `pockets get`.
 
 ## Where pockets live
 
 Each pocket is a mode-600 file named after it in `$POCKETS_DIR`, by default
 `$XDG_RUNTIME_DIR/pockets`. On most Linux systems that is a per-user directory in memory, cleared
 when you log out. Without `XDG_RUNTIME_DIR` (macOS, for example) the default is
-`$TMPDIR/pockets-<uid>`. Names use letters, digits, dot, dash and underscore.
+`$TMPDIR/pockets-<uid>`, and `/tmp/pockets-<uid>` if `TMPDIR` is unset too. Names use letters, digits, dot, dash and underscore.
 
 `use` clears the clipboard after 45 seconds if it still holds the value; set `POCKETS_CLEAR_AFTER`
 to change that, or to 0 to leave it.

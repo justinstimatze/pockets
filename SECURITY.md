@@ -11,8 +11,8 @@ Please do not file public issues for suspected vulnerabilities.
 so it is built around who can read them.
 
 **Where values are stored.** One plaintext file per pocket in `$POCKETS_DIR` (default
-`$XDG_RUNTIME_DIR/pockets`, or `$TMPDIR/pockets-<uid>`). The directory is mode 700 and each file 600,
-written through a temporary file and a rename. Names are limited to letters, digits, dot, dash and
+`$XDG_RUNTIME_DIR/pockets`, else `$TMPDIR/pockets-<uid>`, else `/tmp/pockets-<uid>`). The directory
+is mode 700 and each file 600, written through a temporary file and a rename. Names are limited to letters, digits, dot, dash and
 underscore, so a name cannot point outside the directory. The default directory lives in memory and
 is cleared at logout on most Linux systems; the macOS fallback under `$TMPDIR` is on disk.
 
