@@ -12,36 +12,47 @@
 #
 # Pockets are mode-600 files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your
 # user, kept in memory and cleared when you log out. Without XDG_RUNTIME_DIR the default is
-# $TMPDIR/pockets-<uid>, or /tmp/pockets-<uid>. POCKETS_CLEAR_AFTER sets the seconds before
-# `use` clears the clipboard (0 leaves it).
+# /run/user/<uid>/pockets when that directory is yours, else $TMPDIR/pockets-<uid>, or
+# /tmp/pockets-<uid>. POCKETS_CLEAR_AFTER sets the seconds before `use` clears the clipboard
+# (0 leaves it).
 set -euo pipefail
+umask 077
 
 VERSION=dev
 
 die() { echo "pockets: $*" >&2; exit 1; }
 usage() { sed -n '/^# pockets:/,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}"; }
 
+# The directory must be a real directory owned by you, never a symlink: under a shared /tmp,
+# another user could otherwise create the path first and receive your values.
 dir() {
-  local d=${POCKETS_DIR:-}
+  local d=${POCKETS_DIR:-} uid
+  uid=$(id -u)
   if [ -z "$d" ]; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then d=$XDG_RUNTIME_DIR/pockets
-    else d=${TMPDIR:-/tmp}/pockets-$(id -u); fi
+    elif [ -d "/run/user/$uid" ] && [ -O "/run/user/$uid" ]; then d=/run/user/$uid/pockets
+    else d=${TMPDIR:-/tmp}/pockets-$uid; fi
   fi
-  (umask 077; mkdir -p "$d")
-  chmod 700 "$d"
+  [ -L "$d" ] && die "$d is a symlink; refusing to use it"
+  [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || die "cannot create $d"
+  [ -L "$d" ] && die "$d is a symlink; refusing to use it"
+  [ -O "$d" ] || die "$d is not owned by you; refusing to use it"
+  chmod 700 "$d" || die "cannot make $d private"
   printf '%s' "$d"
 }
 
 name() {
   [ -n "${1:-}" ] || die "missing NAME (see pockets --help)"
-  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "names use letters, digits, dot, dash and underscore: $1"
+  # The rejected name is not echoed: it may be a value typed in the wrong place.
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid name: names use letters, digits, dot, dash and underscore"
   printf '%s' "$1"
 }
 
 pocket() {
   local n f
   n=$(name "${1:-}") || exit 1
-  f=$(dir)/$n
+  f=$(dir) || exit 1
+  f=$f/$n
   [ -f "$f" ] || die "no pocket named $n"
   printf '%s' "$f"
 }
@@ -58,6 +69,11 @@ clip_copy() {
   else no_tool; fi
 }
 
+clip_clear() {
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then wl-copy --clear >/dev/null 2>&1
+  else printf '' | clip_copy; fi
+}
+
 clip_paste() {
   if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then wl-paste --no-newline 2>/dev/null
   elif command -v pbpaste >/dev/null; then pbpaste
@@ -68,9 +84,9 @@ clip_paste() {
 
 store() {
   local d
-  d=$(dir)
+  d=$(dir) || exit 1
   # The temp file starts with a dot, which no pocket name can, so ls never shows it.
-  (umask 077; printf '%s' "$2" > "$d/.$1.tmp.$$")
+  printf '%s' "$2" > "$d/.$1.tmp.$$"
   mv -f "$d/.$1.tmp.$$" "$d/$1"
 }
 
@@ -84,12 +100,15 @@ case "$cmd" in
     f=$(pocket "${1:-}")
     cat "$f" ;;
   use)
-    f=$(pocket "${1:-}")
-    clip_copy < "$f"
     t=${POCKETS_CLEAR_AFTER:-45}
-    if [ "$t" -gt 0 ] 2>/dev/null; then
-      # Clear the clipboard later, but only if it still holds this value.
-      ( sleep "$t"; [ "$(clip_paste; printf x)" = "$(cat "$f" 2>/dev/null; printf x)" ] && printf '' | clip_copy ) \
+    [[ $t =~ ^[0-9]+$ ]] || die "POCKETS_CLEAR_AFTER must be a whole number of seconds"
+    f=$(pocket "${1:-}")
+    v=$(cat "$f"; printf x)
+    clip_copy < "$f"
+    if [ "$t" -gt 0 ]; then
+      # Clear the clipboard later, but only if it still holds this value. The value is kept in
+      # memory, so clearing still happens if the pocket is removed or changed meanwhile.
+      ( sleep "$t"; [ "$(clip_paste; printf x)" = "$v" ] && clip_clear ) \
         </dev/null >/dev/null 2>&1 &
       echo "pockets: $1 is on the clipboard for ${t}s" >&2
     else
@@ -100,10 +119,10 @@ case "$cmd" in
     v=$(clip_paste; printf x); v=${v%x}
     [ -n "$v" ] || die "the clipboard is empty"
     store "$n" "$v"
-    printf '' | clip_copy
+    clip_clear
     echo "pockets: moved the clipboard into $n (${#v} chars) and cleared it" >&2 ;;
   ls)
-    d=$(dir)
+    d=$(dir) || exit 1
     for f in "$d"/*; do
       [ -f "$f" ] || continue
       printf '%s\t%s\n' "${f##*/}" "$(wc -c < "$f" | tr -d ' ')"
