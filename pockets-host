@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# pockets-host: the Chrome native messaging host for the pockets catch extension.
+#
+# Chrome starts it once per message. It reads one message, a 4-byte length in native byte order
+# followed by that many bytes of JSON ({"value", "vendor", "origin", "tab"}), and passes
+# the value to `pockets _deliver`, which stores it only while `pockets catch` is armed. It answers
+# with {"stored": true, "name": NAME} or {"stored": false, "reason": ...}. The value is never
+# written anywhere but the pocket, and never logged.
+#
+# It runs pockets from its own directory, so install both side by side (make install does).
+# Needs jq and od.
+set -uo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+
+# Every byte order Chrome runs on for this host (x86-64, arm64) is little-endian.
+reply() {
+  local s=$1 n
+  n=$(LC_ALL=C; printf '%s' "${#s}")
+  printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) $(((n >> 16) & 255)) $(((n >> 24) & 255)))"
+  printf '%s' "$s"
+  exit 0
+}
+refuse() { reply "$(jq -cn --arg r "$1" '{stored:false,reason:$r}')"; }
+
+command -v jq >/dev/null || refuse "jq is not installed"
+len=$(dd bs=1 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
+[[ $len =~ ^[0-9]+$ ]] && [ "$len" -gt 0 ] && [ "$len" -le 65536 ] || refuse "bad message length"
+msg=$(dd bs=1 count="$len" 2>/dev/null)
+
+tab=$(printf '%s' "$msg" | jq -r '.tab // "-" | tostring')
+vendor=$(printf '%s' "$msg" | jq -r '.vendor // "-"')
+[[ $tab =~ ^[0-9]+$ ]] || tab=-
+[[ $vendor =~ ^[a-z0-9-]+$ ]] || vendor=-
+if out=$(printf '%s' "$msg" | jq -j '.value // empty' | "$here/pockets" _deliver "$tab" "$vendor" 2>/dev/null); then
+  reply "$(jq -cn --arg n "$out" '{stored:true,name:$n}')"
+fi
+refuse "${out:-not stored}"

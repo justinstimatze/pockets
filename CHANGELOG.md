@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `pockets catch NAME [SECS] [--tab ID] [--vendor V]` waits for the browser extension to send the
+  next key shown on a vendor page and stores it as NAME. `pockets armed` reports whether a catch
+  covers a tab.
+- `extension/`: a Chrome extension that finds a newly shown key on an allowlisted vendor page and
+  sends it to `pockets-host` over native messaging, then masks it on the page.
+- `pockets-host`: the native messaging host. `make install-extension` registers it.
+- `hooks/claude-chrome-guard.sh`: blocks Claude in Chrome page reads on a tab while a catch is armed
+  for it.
+
 ## v0.1.0
 
 First tagged release.

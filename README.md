@@ -80,6 +80,42 @@ It reads the command text only. It misses a value captured into a variable and e
 command, and a script that calls `pockets get` and prints the result itself. If `jq` is missing,
 it refuses every command that mentions `pockets get`.
 
+## Catching a key from a vendor page
+
+Most vendors show a new key once, on a web page, and expect you to copy it. Copying it yourself
+works with `pockets grab`, but an agent driving the browser cannot: Chrome does not count an
+automated click as a user gesture, so a site's Copy button leaves the clipboard unchanged. The
+`extension/` directory holds a small Chrome extension that takes the key off the page instead and
+hands it to pockets over native messaging, so it never passes through the clipboard or the agent.
+
+    pockets catch openai --tab 123     # arm: the next key shown in tab 123 goes to the openai pocket
+    # ...the agent clicks Create in tab 123...
+    # pockets: caught openai (164 chars)
+
+The extension runs only on the vendor sites listed in `extension/manifest.json`. It finds a key by
+its format, using gitleaks' patterns where gitleaks has one (see `extension/rules.js`), and sends
+each match to the `pockets-host` program. The host stores a key only while a catch is armed for
+that tab, then the catch is spent. Once stored, the key on the page is replaced with
+`[saved to pockets as openai]`, so a later screenshot shows no key. Several agents can share one
+browser: a catch with `--tab` takes keys only from that tab, and when two catches without a tab
+could both take a key, it is refused.
+
+To install, from a clone:
+
+1. `make install-extension` installs `pockets-host` and registers it with Chrome.
+2. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked and choose
+   the `extension` directory. Chrome allows no other way to add an unpacked extension.
+
+`extension/test/index.html` is a stand-in key page for trying it without minting a real key.
+
+`make install-hook` also installs `pockets-chrome-guard.sh`, a Claude Code hook for the Claude in
+Chrome tools. While a catch is armed for a tab, it blocks screenshots, `find` and page reads on that
+tab, so the agent cannot read the key before the extension has caught and masked it; clicks and
+navigation stay allowed. Find the button that reveals the key before arming. Add it with:
+
+    { "matcher": "mcp__claude-in-chrome__.*",
+      "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-chrome-guard.sh" } ] }
+
 ## Where pockets live
 
 Each pocket is a file named after it, with mode 600 (only you can read or write it), in

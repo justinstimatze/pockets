@@ -54,6 +54,39 @@ $p set u "first"; POCKETS_CLEAR_AFTER=1 fp use u 2>/dev/null; printf 'later copy
 sleep 2; check "use leaves a newer copy alone" "$(cat "$clip")" "later copy"
 POCKETS_CLEAR_AFTER=soon fp use u 2>/dev/null; check "use rejects a non-numeric POCKETS_CLEAR_AFTER" "$?" "1"
 
+# catch, armed and the native host. A message is framed as Chrome frames it: a 4-byte
+# little-endian length, then JSON.
+host=$here/pockets-host
+frame() { local n=${#1}; printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) 0 0)"; printf '%s' "$1"; }
+send() { frame "{\"value\":\"$1\",\"vendor\":\"test\",\"tab\":${2:-7}}" | "$host" | tail -c +5; }
+$p armed; check "armed is false with no catch" "$?" "1"
+before=$($p ls | wc -l)
+check "host refuses when nothing is armed" "$(send pockets-test-AAAAAAAAAAAAAAAAAAAAAAAA | jq -r .stored)" "false"
+check "host stores nothing when not armed" "$($p ls | wc -l)" "$before"
+$p catch caught 5 --tab 7 2>"$work/catch.err" & cpid=$!
+for _ in $(seq 1 20); do $p armed && break; sleep 0.1; done
+$p armed; check "armed is true while a catch waits" "$?" "0"
+$p armed --tab 7; check "armed covers the catch's own tab" "$?" "0"
+$p armed --tab 8; check "armed does not cover another tab" "$?" "1"
+check "a key from another tab is refused" "$(send pockets-test-EEEEEEEEEEEEEEEEEEEEEEEE 8 | jq -r .stored)" "false"
+check "host stores the key while armed" "$(send pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
+wait $cpid; check "catch exits 0 once caught" "$?" "0"
+check "catch reports the name and size, never the value" "$(grep -c 'caught caught (37 chars)' "$work/catch.err")" "1"
+check "caught value is stored exactly" "$($p get caught)" "pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB"
+$p armed; check "a catch is spent after one key" "$?" "1"
+check "a second key is refused" "$(send pockets-test-CCCCCCCCCCCCCCCCCCCCCCCC | jq -r .stored)" "false"
+check "the second key did not overwrite the first" "$($p get caught)" "pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB"
+$p catch late 1 2>/dev/null; check "catch times out with exit 1" "$?" "1"
+$p catch one 5 2>/dev/null & c1=$!; $p catch two 5 2>/dev/null & c2=$!
+for _ in $(seq 1 20); do [ -f "$POCKETS_DIR/.catch.one" ] && [ -f "$POCKETS_DIR/.catch.two" ] && break; sleep 0.1; done
+check "two untabbed catches make a key ambiguous" "$(send pockets-test-FFFFFFFFFFFFFFFFFFFFFFFF | jq -r .reason | grep -c 'more than one')" "1"
+$p catch three 5 --tab 9 2>/dev/null & c3=$!
+for _ in $(seq 1 20); do $p armed --tab 9 && [ -f "$POCKETS_DIR/.catch.three" ] && break; sleep 0.1; done
+check "a tabbed catch wins over untabbed ones" "$(send pockets-test-GGGGGGGGGGGGGGGGGGGGGGGG 9 | jq -r .name)" "three"
+wait $c3; kill $c1 $c2 2>/dev/null; wait $c1 $c2 2>/dev/null
+$p armed; check "a timed-out catch disarms" "$?" "1"
+check "host reply never contains the value" "$(send pockets-test-DDDDDDDDDDDDDDDDDDDDDDDD | grep -c DDDD)" "0"
+
 if [ "${POCKETS_TEST_CLIPBOARD:-}" = 1 ]; then
   export POCKETS_CLEAR_AFTER=2
   $p set c "clipboard round trip" && $p use c 2>/dev/null && $p grab d 2>/dev/null

@@ -8,6 +8,9 @@
 #   pockets use NAME           copy a value to the system clipboard; cleared again after 45 s
 #   pockets ls                 list names and sizes, never values
 #   pockets rm NAME            delete one pocket
+#   pockets catch NAME [SECS] [--tab ID] [--vendor V]
+#                              wait up to SECS (default 300) for the browser extension to send the
+#                              next key shown on a vendor page, in tab ID if given, and keep it as NAME
 #   pockets --version
 #
 # Pockets are mode-600 files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your
@@ -130,6 +133,86 @@ case "$cmd" in
   rm)
     f=$(pocket "${1:-}")
     rm -f "$f" ;;
+  catch)
+    # Arms one catch: the first key the native host delivers for it is stored as NAME, then the
+    # catch is spent. Each catch is its own file, .catch.NAME, holding the name, a nonce, an
+    # expiry, and the tab and vendor it is limited to ("-" for any), never a value. Several agents
+    # can share one browser, so pass --tab with the tab you are driving.
+    n=$(name "${1:-}"); shift
+    t=300 tab=- vendor=-
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --tab) tab=${2:-}; shift 2 ;;
+        --vendor) vendor=${2:-}; shift 2 ;;
+        *) t=$1; shift ;;
+      esac
+    done
+    [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
+    [[ $tab =~ ^([0-9]+|-)$ ]] || die "--tab takes a numeric tab id"
+    [[ $vendor =~ ^([a-z0-9-]+|-)$ ]] || die "--vendor takes a vendor name from the extension's rules"
+    d=$(dir) || exit 1
+    f=$d/.catch.$n
+    [ -f "$f" ] && die "a catch for $n is already armed"
+    nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    exp=$(( $(date +%s) + t ))
+    printf '%s %s %s %s %s\n' "$n" "$nonce" "$exp" "$tab" "$vendor" > "$d/.catch-tmp.$$"
+    mv -f "$d/.catch-tmp.$$" "$f"
+    disarm() { [ "$(cut -d' ' -f2 "$f" 2>/dev/null)" = "$nonce" ] && rm -f "$f"; }
+    trap 'disarm; exit 130' INT TERM
+    echo "pockets: armed; the next key shown in tab $tab ($vendor) goes to $n, for ${t}s" >&2
+    while [ "$(date +%s)" -lt "$exp" ]; do
+      if [ -f "$d/.caught.$nonce" ]; then
+        rm -f "$d/.caught.$nonce"
+        echo "pockets: caught $n ($(wc -c < "$d/$n" | tr -d ' ') chars)" >&2
+        exit 0
+      fi
+      sleep 0.5
+    done
+    disarm
+    die "nothing was caught for $n within ${t}s" ;;
+  armed)
+    # Exit 0 while an unexpired catch covers the tab given with --tab (a catch with no tab covers
+    # every tab), or with no --tab, while any catch is armed. Used by the Claude Code browser guard.
+    tab=-; [ "${1:-}" = --tab ] && tab=${2:--}
+    d=$(dir) || exit 1
+    now=$(date +%s)
+    for f in "$d"/.catch.*; do
+      [ -f "$f" ] || continue
+      read -r _ _ exp ctab _ < "$f" || continue
+      [ "$now" -lt "${exp:-0}" ] || continue
+      [ "$tab" = - ] || [ "$ctab" = - ] || [ "$ctab" = "$tab" ] || continue
+      exit 0
+    done
+    exit 1 ;;
+  _deliver)
+    # Called by pockets-host as `_deliver TAB VENDOR` with a key on stdin. A catch limited to
+    # that tab wins over one limited to no tab; two candidates at the same level are refused,
+    # since the key could belong to either. The winner is claimed by renaming its file, so two
+    # keys sent at once cannot both be stored; then the key is stored and the catch signalled.
+    tab=${1:--} vendor=${2:--}
+    d=$(dir) || exit 1
+    now=$(date +%s) exact=() loose=()
+    for f in "$d"/.catch.*; do
+      [ -f "$f" ] || continue
+      read -r _ _ exp ctab cvendor < "$f" || continue
+      [ "$now" -lt "${exp:-0}" ] || continue
+      [ "$cvendor" = - ] || [ "$cvendor" = "$vendor" ] || continue
+      if [ "$ctab" = "$tab" ] && [ "$tab" != - ]; then exact+=("$f")
+      elif [ "$ctab" = - ]; then loose+=("$f"); fi
+    done
+    if [ ${#exact[@]} -gt 0 ]; then pick=("${exact[@]}"); else pick=("${loose[@]}"); fi
+    [ ${#pick[@]} -gt 0 ] || { echo "not armed"; exit 3; }
+    [ ${#pick[@]} -eq 1 ] || { echo "more than one catch could take this key; arm with --tab"; exit 3; }
+    claim=$d/.claimed.$$
+    mv "${pick[0]}" "$claim" 2>/dev/null || { echo "not armed"; exit 3; }
+    read -r n nonce _ < "$claim"
+    rm -f "$claim"
+    n=$(name "$n")
+    v=$(cat; printf x); v=${v%x}
+    [ -n "$v" ] || { echo "empty value"; exit 3; }
+    store "$n" "$v"
+    : > "$d/.caught.$nonce"
+    printf '%s' "$n" ;;
   --version|version) echo "pockets $VERSION" ;;
   -h|--help|help|"") usage ;;
   *) echo "pockets: unknown command $cmd" >&2; usage 1 ;;

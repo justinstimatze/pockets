@@ -51,4 +51,33 @@ printf '%s' '{"tool_name":"Bash","tool_input":{"command":"pockets get openai"}}'
 got=$?
 if [ "$got" = 2 ]; then echo "ok   refuses when jq is missing"; else echo "FAIL want exit 2 without jq, got $got"; fails=$((fails+1)); fi
 
+# The browser guard, against a real pockets in a throwaway directory with a catch armed for tab 7.
+guard=$(cd "$(dirname "$0")" && pwd)/claude-chrome-guard.sh
+gdir=$(mktemp -d); trap 'rm -rf "$nojq" "$gdir"' EXIT
+export POCKETS_DIR=$gdir/p POCKETS_BIN
+POCKETS_BIN=$(cd "$(dirname "$0")/.." && pwd)/pockets
+gexpect() {
+  local want=$1 tool=$2 action=$3 tab=$4 got
+  if jq -n --arg t "mcp__claude-in-chrome__$tool" --arg a "$action" --argjson tab "$tab" \
+      '{tool_name:$t,tool_input:({action:$a,tabId:$tab}|with_entries(select(.value != "" and .value != null)))}' \
+      | "$guard" | grep -q '"deny"'; then got=block; else got=allow; fi
+  if [ "$got" = "$want" ]; then echo "ok   guard $want: $tool $action tab $tab"; else echo "FAIL guard want $want, got $got: $tool $action tab $tab"; fails=$((fails+1)); fi
+}
+gexpect allow computer screenshot 7
+"$POCKETS_BIN" catch k 30 --tab 7 2>/dev/null & gpid=$!
+for _ in $(seq 1 20); do "$POCKETS_BIN" armed && break; sleep 0.1; done
+gexpect block computer screenshot 7
+gexpect block computer zoom 7
+gexpect block get_page_text "" 7
+gexpect block read_page "" 7
+gexpect block find "" 7
+gexpect block javascript_tool "" 7
+gexpect block browser_batch "" null
+gexpect allow computer left_click 7
+gexpect allow navigate "" 7
+gexpect allow computer screenshot 8
+gexpect allow get_page_text "" 8
+kill $gpid 2>/dev/null; wait $gpid 2>/dev/null
+gexpect allow computer screenshot 7
+
 if [ $fails = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
