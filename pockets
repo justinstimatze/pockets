@@ -3,6 +3,9 @@
 # and coding agents, so they stop overwriting each other through the one system clipboard.
 #
 #   pockets grab NAME          move what is on the system clipboard into a pocket, then clear it
+#   pockets grab NAME --wait [SECS]
+#                              start before copying: wait up to SECS (default 600) for the next
+#                              copy that looks like a key, and move that one
 #   pockets set NAME [VALUE]   store VALUE, or stdin when no VALUE is given (use stdin for secrets)
 #   pockets get NAME           print a value, exactly as stored
 #   pockets use NAME           copy a value to the system clipboard; cleared again after 45 s
@@ -119,6 +122,35 @@ case "$cmd" in
     fi ;;
   grab)
     n=$(name "${1:-}")
+    if [ "${2:-}" = --wait ]; then
+      # The person only has to copy the key: typing or pasting a command would replace it on the
+      # clipboard. Whatever is on the clipboard at the start is ignored, and so is any copy that
+      # is not one word of 20 or more characters with a letter and a digit. Only one wait can run
+      # at a time, since two could not tell whose key was copied.
+      t=${3:-600}
+      [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
+      d=$(dir) || exit 1
+      if ! (set -C; echo $$ > "$d/.waiting") 2>/dev/null; then
+        kill -0 "$(cat "$d/.waiting" 2>/dev/null)" 2>/dev/null && die "another grab --wait is already waiting for a copy"
+        echo $$ > "$d/.waiting"
+      fi
+      trap 'rm -f "$d/.waiting"' EXIT
+      trap 'exit 130' INT TERM
+      old=$(clip_paste || true)
+      exp=$(( $(date +%s) + t ))
+      echo "pockets: waiting ${t}s for a key to be copied into $n" >&2
+      while :; do
+        [ "$(date +%s)" -lt "$exp" ] || die "no key was copied for $n within ${t}s"
+        sleep 0.5
+        v=$(clip_paste || true)
+        [ "$v" != "$old" ] || continue
+        [[ $v =~ ^[A-Za-z0-9_+/=.:~-]{20,}$ && $v == *[0-9]* && $v == *[A-Za-z]* && $v != *://* ]] && break
+      done
+      store "$n" "$v"
+      clip_clear
+      echo "pockets: moved the copied key into $n (${#v} chars) and cleared the clipboard" >&2
+      exit 0
+    fi
     v=$(clip_paste; printf x); v=${v%x}
     [ -n "$v" ] || die "the clipboard is empty"
     store "$n" "$v"

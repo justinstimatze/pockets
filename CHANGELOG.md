@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `pockets grab NAME --wait [SECS]`, started before a key is copied, takes the next copy that looks
+  like a key, so an agent can collect it without asking you to run anything.
 - `pockets catch NAME [SECS] [--tab ID] [--vendor V]` waits for the browser extension to send the
   next key shown on a vendor page and stores it as NAME. `pockets armed` reports whether a catch
   covers a tab.

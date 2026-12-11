@@ -26,6 +26,10 @@ the clipboard only when you ask.
     pockets ls                                # names and sizes, never values
     pockets rm openai
 
+When an agent needs a key from you, it runs `pockets grab openai --wait` before asking. You copy the
+key and are done: the waiting command moves it into the pocket. Text that does not look like a key
+stays on the clipboard.
+
 `set` stores a value from stdin (`pockets set name < file`, or piped from a command) and keeps it byte
 for byte, trailing newline included. `pockets set name VALUE` also works, but puts the value in your
 shell history, so use stdin for anything secret. `get` prints a value back exactly. `pockets --help`
@@ -61,7 +65,8 @@ below also needs `jq`.
 Two habits keep a key out of an agent's transcript: the agent never prints it, and nobody pastes it
 into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
-> When I copy a key for you, run `pockets grab <name>` and use it as `$(pockets get <name>)` inside
+> When you need me to copy a key, first start `pockets grab <name> --wait` yourself in the background,
+> then ask me to copy it; never ask me to run a command. Use it as `$(pockets get <name>)` inside
 > the command that needs it. Never print a pocket's value. To hand me a value, `pockets set <name>`
 > and tell me the name. Never write the system clipboard directly.
 

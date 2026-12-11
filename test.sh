@@ -54,6 +54,23 @@ $p set u "first"; POCKETS_CLEAR_AFTER=1 fp use u 2>/dev/null; printf 'later copy
 sleep 2; check "use leaves a newer copy alone" "$(cat "$clip")" "later copy"
 POCKETS_CLEAR_AFTER=soon fp use u 2>/dev/null; check "use rejects a non-numeric POCKETS_CLEAR_AFTER" "$?" "1"
 
+# grab --wait: started first, it takes the next copy that looks like a key.
+printf 'stale-key-0123456789abcdef' > "$clip"
+fp grab w --wait 20 2>"$work/wait.err" & wpid=$!
+for _ in $(seq 1 50); do grep -q waiting "$work/wait.err" && break; sleep 0.1; done
+fp grab w2 --wait 1 2>/dev/null; check "a second wait is refused" "$?" "1"
+printf 'harness-ci-keyed' > "$clip"; sleep 1.5
+check "wait ignores the old clipboard and an ordinary copy" "$($p ls | cut -f1 | grep -cx w)" "0"
+check "wait leaves an ordinary copy on the clipboard" "$(cat "$clip")" "harness-ci-keyed"
+printf 'fresh-key-0123456789abcdef' > "$clip"
+wait $wpid; check "wait exits 0 once a key is copied" "$?" "0"
+check "wait stores the copied key" "$($p get w)" "fresh-key-0123456789abcdef"
+check "wait clears the clipboard" "$(cat "$clip")" ""
+check "wait never prints the value" "$(grep -c fresh-key "$work/wait.err")" "0"
+fp grab w3 --wait 1 2>/dev/null; check "wait times out" "$?" "1"
+check "wait leaves no lock behind" "$([ -e "$POCKETS_DIR/.waiting" ] && echo yes)" ""
+$p rm w
+
 # catch, armed and the native host. A message is framed as Chrome frames it: a 4-byte
 # little-endian length, then JSON.
 host=$here/pockets-host
