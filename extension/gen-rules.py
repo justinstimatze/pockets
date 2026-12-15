@@ -26,6 +26,10 @@ SKIP = {
     "aws-access-token", "alibaba-access-key-id", "twilio-api-key", "flutterwave-public-key",
     # Also matches any 40 hex digits, such as a commit id.
     "sourcegraph-access-token",
+    # Takes any non-space characters after its prefix, shell syntax included.
+    "freemius-secret-key",
+    # Its older form, s. and 24 letters or digits, matches ordinary code such as s.abcdefghijklmnopqrstuvwx.
+    "vault-service-token",
 }
 KEYWORD_CONTEXT = re.compile(r"\{0,50\}\?|\(\?:=\|>\|:\{1,3\}=")
 

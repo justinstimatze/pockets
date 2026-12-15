@@ -32,5 +32,8 @@ check("no mistral rule off its key page", found("https://example.com/", rnd(45, 
 check("a masked key is not found", found("https://platform.claude.com/", "sk-ant-api03-…abcd").length, 0);
 check("prose is not found", found("https://example.com/", "The quick brown fox jumps over the lazy dog 1234567890.").length, 0);
 check("a commit id off GitHub's app page is not found", found("https://github.com/x/y/commit/1", "0123456789abcdef0123456789abcdef01234567").length, 0);
+check("vault's old token form is not a rule", found("https://example.com/", "s.abcdefghijklmnopqrstuvwx").length, 0);
+finds("vault service token", "https://example.com/", `hvs.${rnd(95, A)}`, "vault-service-token");
+check("shell syntax after a prefix is not a key", found("https://evil.example/", '"secret_key" => "sk_$(id>x)aaaaaaaaaaaaaaaaaaaaaa"').length, 0);
 console.log(fails === 0 ? "all passed" : `${fails} failed`);
 process.exit(fails === 0 ? 0 : 1);

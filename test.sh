@@ -7,6 +7,8 @@ p=$here/pockets
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 POCKETS_DIR=$work/pockets; export POCKETS_DIR
+# No browser extension here to say it is reading a tab, so catch does not wait for one.
+POCKETS_SCAN_WAIT=0; export POCKETS_SCAN_WAIT
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got [$2] want [$3]"; fails=$((fails+1)); fi; }
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
@@ -57,7 +59,7 @@ POCKETS_CLEAR_AFTER=soon fp use u 2>/dev/null; check "use rejects a non-numeric 
 # grab --wait: started first, it takes the next copy that looks like a key.
 printf 'stale-key-0123456789abcdef' > "$clip"
 fp grab w --wait 20 2>"$work/wait.err" & wpid=$!
-for _ in $(seq 1 50); do grep -q waiting "$work/wait.err" && break; sleep 0.1; done
+for _ in $(seq 1 50); do grep -q waiting "$work/wait.err" 2>/dev/null && break; sleep 0.1; done
 fp grab w2 --wait 1 2>/dev/null; check "a second wait is refused" "$?" "1"
 printf 'harness-ci-keyed' > "$clip"; sleep 1.5
 check "wait ignores the old clipboard and an ordinary copy" "$($p ls | cut -f1 | grep -cx w)" "0"
@@ -158,6 +160,34 @@ check "a dead process's catch takes no key" "$(send ${K}DDDDDDDDDDDDDDDDDDDDDDDD
 check "a dead process's catch can be armed again" "$($p catch dead 1 --tab 7 --vendor test 2>&1 | grep -c already)" "0"
 clean 7 fresh >/dev/null
 check "host output never contains the value" "$(frame "{\"id\":1,\"value\":\"${K}DDDDDDDDDDDDDDDDDDDDDDDD\",\"rule\":\"test-key\",\"tab\":7}" | "$host" | grep -c DDDD)" "0"
+
+# A value with shell syntax in it is refused even while armed.
+$p catch meta 30 --tab 7 --vendor test 2>/dev/null & cpid=$!; armwait meta
+# shellcheck disable=SC2016 # the $( ) is the test value
+bad=$K'$(id)AAAAAAAAAAAAAAAAA'
+check "a value with shell syntax is refused" "$(send "$bad" | jq -r .reason)" "not a key"
+check "a value with a semicolon is refused" "$(send "${K}AAAAAAAAAAAAAAAAAAAAAAA;" | jq -r .reason)" "not a key"
+# A tab id with a leading zero is the same tab.
+$p armed --tab 07; check "armed --tab 07 sees tab 7's catch" "$?" "0"
+kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+clean 7 fresh >/dev/null
+$p catch lead 30 --tab 08 --vendor test 2>/dev/null & cpid=$!; armwait lead
+$p armed --tab 8; check "catch --tab 08 guards tab 8" "$?" "0"
+check "watched names it as tab 8" "$($p watched | cut -d' ' -f1)" "8"
+kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null
+clean 8 fresh >/dev/null
+# watched removes the files it skips, so the host stops checking them.
+echo "100 live" > "$POCKETS_DIR/.~guard.9"
+$p watched >/dev/null
+check "watched removes an expired guard" "$(set -- "$POCKETS_DIR"/.~guard.*; [ -e "$1" ] && echo $# || echo 0)" "0"
+# catch waits for the extension to say it is reading the tab, and warns if it never does.
+POCKETS_SCAN_WAIT=1 $p catch slow 2 --tab 7 --vendor test 2>"$work/slow.err"
+check "catch warns when the extension is not reading the tab" "$(grep -c 'not reading tab 7' "$work/slow.err")" "1"
+clean 7 fresh >/dev/null
+(sleep 0.5; $p _scanning 7) & POCKETS_SCAN_WAIT=5 $p catch quick 2 --tab 7 --vendor test 2>"$work/quick.err"
+check "catch does not warn once the extension says it is reading" "$(grep -c 'not reading' "$work/quick.err")" "0"
+check "the scanning note is used up" "$(set -- "$POCKETS_DIR"/.~scan.*; [ -e "$1" ] && echo $# || echo 0)" "0"
+clean 7 fresh >/dev/null
 $p rm caught
 
 if [ "${POCKETS_TEST_CLIPBOARD:-}" = 1 ]; then

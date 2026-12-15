@@ -158,11 +158,6 @@ const POCKETS_GITLEAKS = [
 "group": 0
 },
 {
-"id": "freemius-secret-key",
-"source": "(?i:[\"']secret_key[\"']\\s*=>\\s*[\"'](sk_[\\S]{29})[\"'])",
-"group": 1
-},
-{
 "id": "gcp-api-key",
 "source": "\\b(AIza[\\w-]{35})(?:[\\x60'\"\\s;]|\\\\[nr]|$)",
 "group": 1
@@ -515,11 +510,6 @@ const POCKETS_GITLEAKS = [
 {
 "id": "vault-batch-token",
 "source": "\\b(hvb\\.[\\w-]{138,300})(?:[\\x60'\"\\s;]|\\\\[nr]|$)",
-"group": 1
-},
-{
-"id": "vault-service-token",
-"source": "\\b((?:hvs\\.[\\w-]{90,120}|s\\.(?i:[a-z0-9]{24})))(?:[\\x60'\"\\s;]|\\\\[nr]|$)",
 "group": 1
 }
 ];

@@ -170,6 +170,7 @@ case "$cmd" in
       done
       [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
       [[ $tab =~ ^([0-9]+|-)$ ]] || die "--tab takes a numeric tab id"
+      [ "$tab" = - ] || tab=$((10#$tab))
       d=$(dir) || exit 1
       lock=$d/.~waiting
       if ! ln -s "$$:$tab" "$lock" 2>/dev/null; then
@@ -234,6 +235,7 @@ case "$cmd" in
     done
     [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
     [[ $tab =~ ^[0-9]+$ ]] || die "--tab ID is required: the tab the key will be shown in"
+    tab=$((10#$tab))
     [[ $vendor =~ ^[a-z0-9-]+$ ]] || die "--vendor V is required: the vendor's name in the extension's rules"
     d=$(dir) || exit 1
     now=$(date +%s)
@@ -249,12 +251,19 @@ case "$cmd" in
     f=$d/.~catch.$n
     nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     exp=$(( now + t ))
+    rm -f "$d/.~scan.$tab"
     (set -C; printf '%s %s %s %s %s %s %s\n' "$n" "$nonce" "$exp" "$tab" "$vendor" "$$" "$now" > "$f") 2>/dev/null \
       || die "a catch for $n is already armed"
     guard "$tab" $(( exp + 600 )) live
     close() { if [ "$(cut -d' ' -f2 "$f" 2>/dev/null)" = "$nonce" ]; then rm -f "$f"; fi; }
     failed() { close; rm -f "$d"/.~cand."$nonce".*; guard "$tab" $(( $(date +%s) + 600 )) nav; die "$1"; }
     trap 'failed "interrupted; nothing was stored for $n"' INT TERM
+    # The extension skips keys on its first look at a page loaded before now, so a key shown
+    # before it is looking would be missed: wait until it says it is.
+    w=$(( $(date +%s) + ${POCKETS_SCAN_WAIT:-5} ))
+    until [ -f "$d/.~scan.$tab" ] || [ "$(date +%s)" -ge "$w" ]; do sleep 0.2; done
+    if [ -f "$d/.~scan.$tab" ]; then rm -f "$d/.~scan.$tab"
+    else echo "pockets: the browser extension is not reading tab $tab yet; is it loaded, and is that the tab's id?" >&2; fi
     echo "pockets: armed; a key shown in tab $tab ($vendor) goes to $n, for ${t}s" >&2
     first=
     while [ "$(date +%s)" -lt "$exp" ]; do
@@ -271,6 +280,7 @@ case "$cmd" in
       rm -f "$@"
       [ $same = 1 ] || failed "different keys were shown in tab $tab, so none was stored for $n; the tab stays guarded until it loads a new page"
       store "$n" "$v"
+      rm -f "$d"/.~cand."$nonce".*
       echo "pockets: caught $n (${#v} chars)" >&2
       exit 0
     done
@@ -280,6 +290,7 @@ case "$cmd" in
     # any tab. That is while a catch is armed for the tab, while a guard file for it is unexpired,
     # or while a grab --wait is waiting for that tab or for every tab. Used by the Chrome guard.
     tab=-; [ "${1:-}" = --tab ] && tab=${2:--}
+    [[ $tab =~ ^[0-9]+$ ]] && tab=$((10#$tab))
     d=$(dir) || exit 2 # an error must not read as "not guarded"
     now=$(date +%s)
     for f in "$d"/.~catch.*; do
@@ -309,8 +320,10 @@ case "$cmd" in
     seen=" "
     for f in "$d"/.~catch.*; do
       [ -f "$f" ] || continue
-      read -r _ _ cexp ctab _ cpid carmed _ < "$f" || continue
-      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      read -r _ cnonce cexp ctab _ cpid carmed _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then
+        rm -f "$f" "$d"/.~cand."$cnonce".*; continue
+      fi
       [[ $ctab =~ ^[0-9]+$ ]] || continue
       printf '%s %s\n' "$ctab" "${carmed:-0}"; seen="$seen$ctab "
     done
@@ -318,7 +331,7 @@ case "$cmd" in
       gt=${f##*/.~guard.}
       [[ $gt =~ ^[0-9]+$ ]] && [ -f "$f" ] || continue
       read -r gexp _ < "$f" || continue
-      [ "$now" -lt "${gexp:-0}" ] || continue
+      [ "$now" -lt "${gexp:-0}" ] || { rm -f "$f"; continue; }
       case "$seen" in *" $gt "*) ;; *) printf '%s 0\n' "$gt"; seen="$seen$gt " ;; esac
     done ;;
   _deliver)
@@ -327,9 +340,12 @@ case "$cmd" in
     # tab whose vendor the rule belongs to, if there is one; `catch` decides.
     tab=${1:-} rule=${2:-}
     [[ $tab =~ ^[0-9]+$ && $rule =~ ^[a-z0-9-]+$ ]] || { echo "no tab or rule"; exit 3; }
+    tab=$((10#$tab))
     d=$(dir) || exit 1
     v=$(head -c 4097; printf x); v=${v%x}
     [[ ${#v} -le 4096 && $v =~ ^[[:graph:]]+$ ]] || { echo "not a key"; exit 3; }
+    # No key format uses these, and a page could plant one in a value a script later evaluates.
+    case "$v" in *[\$\`\'\"\;\\\<\>\|\&\(\)\{\}]*) echo "not a key"; exit 3 ;; esac
     now=$(date +%s)
     for f in "$d"/.~catch.*; do
       [ -f "$f" ] || continue
@@ -347,6 +363,12 @@ case "$cmd" in
       exit 0
     done
     echo "not armed"; exit 3 ;;
+  _scanning)
+    # Called by pockets-host as `_scanning TAB` once the extension has looked at the tab's page
+    # with a catch armed for it. catch waits for this before saying it is armed.
+    [[ ${1:-} =~ ^[0-9]+$ ]] || exit 3
+    d=$(dir) || exit 1
+    : > "$d/.~scan.$((10#$1))" ;;
   _clean)
     # Called by pockets-host as `_clean TAB [fresh]` when the extension finds no key showing in a
     # tab; "fresh" means a page that has just loaded. Lifts the tab's guard unless a catch or wait
@@ -354,6 +376,7 @@ case "$cmd" in
     # clear.
     tab=${1:-}
     [[ $tab =~ ^[0-9]+$ ]] || { echo guarded; exit 3; }
+    tab=$((10#$tab))
     d=$(dir) || exit 1
     f=$d/.~guard.$tab
     [ -f "$f" ] || { echo clear; exit 0; }

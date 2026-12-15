@@ -35,7 +35,7 @@ install-hook:
 	install -d $(HOME)/.claude/hooks
 	install -m 755 hooks/claude-code-guard.sh $(HOME)/.claude/hooks/pockets-guard.sh
 	install -m 755 hooks/claude-chrome-guard.sh $(HOME)/.claude/hooks/pockets-chrome-guard.sh
-	@echo "Add $(HOME)/.claude/hooks/pockets-guard.sh as a PreToolUse hook with matcher Bash,"
+	@echo "Add $(HOME)/.claude/hooks/pockets-guard.sh as a PreToolUse hook with matcher Bash|Read|Grep|Glob,"
 	@echo "and $(HOME)/.claude/hooks/pockets-chrome-guard.sh with matcher mcp__claude-in-chrome__.* (see README)."
 
 # Regenerates extension/rules.generated.js from gitleaks' rules at GITLEAKS_COMMIT.

@@ -14,6 +14,8 @@ const POCKETS_RULES = [
   { id: "groq-api-key", pattern: /\bgsk_[a-zA-Z0-9]{52}\b/g },
   { id: "openrouter-api-key", pattern: /\bsk-or-v1-[0-9a-f]{64}\b/g },
   { id: "replicate-api-token", pattern: /\br8_[0-9A-Za-z_-]{37}\b/g },
+  // gitleaks' vault-service-token, without its older s. form, which matches ordinary code.
+  { id: "vault-service-token", pattern: /\bhvs\.[\w-]{90,120}(?![\w-])/g },
   { id: "xai-api-key", pattern: /\bxai-[0-9a-zA-Z_]{80}\b/g },
   // From the key's published prefix.
   { id: "google-oauth-client-secret", pattern: /\bGOCSPX-[\w-]{28}\b/g },

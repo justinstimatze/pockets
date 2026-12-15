@@ -13,9 +13,9 @@
 /* global pocketsRulesFor, pocketsKey */
 if (typeof window.__pocketsCatch !== "object") {
   window.__pocketsCatch = (() => {
-    const rules = pocketsRulesFor(location);
     const MAX_SENT = 20; // a page cannot make the extension send more than this
-    const sent = new Set(); // values already sent, or seen before the arming
+    const sent = new Set(); // values sent
+    const skipped = new Set(); // values seen before the arming
     const saved = new Map(); // value -> pocket name
     let dirty = null; // whether the page showed a key at the last scan; null before the first
     let fresh = false; // whether the first scan's report may say the page has just loaded
@@ -56,6 +56,8 @@ if (typeof window.__pocketsCatch !== "object") {
         if (el.type !== "hidden" && el.getClientRects().length > 0) texts.push(el.value);
       }
       const found = new Set();
+      // Read each time: a page can change its path without loading, and some rules are per path.
+      const rules = pocketsRulesFor(location);
       for (const text of texts) {
         for (const r of rules) {
           for (const m of text.matchAll(r.pattern)) { const k = pocketsKey(r, m); if (k) found.add(k); }
@@ -77,6 +79,8 @@ if (typeof window.__pocketsCatch !== "object") {
     const send = (value) => {
       sent.add(value);
       chrome.runtime.sendMessage({ value }, (reply) => {
+        // The worker restarted and does not know this tab yet: try again at the next scan.
+        if (!chrome.runtime.lastError && reply && reply.reason === "tab not watched") { sent.delete(value); return; }
         if (chrome.runtime.lastError || !reply || !reply.stored) return;
         saved.set(value, reply.name);
         scan();
@@ -87,8 +91,8 @@ if (typeof window.__pocketsCatch !== "object") {
       if (!running) return;
       maskPage();
       const found = matches();
-      if (dirty === null && baseline) for (const v of found) sent.add(v);
-      for (const v of found) if (!sent.has(v) && sent.size < MAX_SENT) send(v);
+      if (dirty === null && baseline) for (const v of found) skipped.add(v);
+      for (const v of found) if (!sent.has(v) && !skipped.has(v) && sent.size < MAX_SENT) send(v);
       const now = found.size > 0;
       if (!now && dirty !== false) report(dirty === null && fresh);
       dirty = now;
@@ -97,7 +101,7 @@ if (typeof window.__pocketsCatch !== "object") {
     const soon = () => { if (!timer) timer = setTimeout(() => { timer = null; scan(); }, 150); };
     const observer = new MutationObserver(soon);
 
-    chrome.runtime.onMessage.addListener((msg) => {
+    chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       if (msg && msg.start) {
         // A page that loaded before the catch was armed may already show keys put there by
         // anyone; they are skipped. armed 0 means no catch, only a guard.
@@ -110,6 +114,7 @@ if (typeof window.__pocketsCatch !== "object") {
           interval = setInterval(scan, 1000);
           scan();
         }
+        reply({ scanning: true });
       } else if (msg && msg.stop) {
         running = false;
         observer.disconnect();

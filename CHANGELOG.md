@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.2.1
+
+- The Bash guard hook now also covers the Read, Grep and Glob tools: add them to its matcher
+  (`"matcher": "Bash|Read|Grep|Glob"`). It also refuses any path into the pockets directory,
+  pockets' internal commands and state files, `bash -c` and `eval` strings, and more ways of
+  printing a value. The README and `SECURITY.md` now say plainly that the hooks catch an agent's
+  mistakes and do not stop a hijacked one.
+- `pockets catch` prints `armed` only once the extension is reading the tab, and warns after 5
+  seconds if it is not. Before, a key shown right after arming could be skipped.
+- A tab id with a leading zero, as in `--tab 07`, left the tab unguarded. Tab ids are now numbers.
+- A caught value containing shell syntax (`$`, backquotes, quotes, `;`, `|`, `&`, brackets) is
+  refused. The Freemius rule and the older `s.` form of Vault tokens are dropped, since they match
+  text that is not a key.
+- The extension stops reading tabs when its host disconnects, retries a tab that was busy when a
+  catch was armed, rereads per-page rules after in-page navigation, and backs off when the host
+  fails at start instead of restarting it every second.
+- `pockets-host` stops polling once a catch or guard has expired.
+
 ## v0.2.0
 
 - `pockets catch NAME --tab ID --vendor V [SECS]` takes a key newly shown in a Chrome tab and stores

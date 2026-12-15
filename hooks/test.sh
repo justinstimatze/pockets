@@ -66,8 +66,31 @@ gexpect() {
 expect block 'cat "$XDG_RUNTIME_DIR/pockets/openai"'
 expect block 'cat /run/user/1000/pockets/openai'
 expect block 'head -c 99 "${POCKETS_DIR}/openai"'
-expect allow 'ls "$XDG_RUNTIME_DIR/pockets/"'
-expect allow 'cat "$POCKETS_DIR/.~guard.7"'
+expect block 'ls "$XDG_RUNTIME_DIR/pockets/"'
+expect block 'cat /run/user/1000/pockets/*'
+expect block 'grep -r . /run/user/1000/pockets/'
+expect block 'cat /run/user/$(id -u)/pockets/x'
+expect block 'cd $XDG_RUNTIME_DIR/pockets && cat x'
+expect block 'cat "$(pockets _dir)"/x'
+expect block 'pockets _clean 5 fresh'
+expect block 'rm "$HOME/x/.~guard.5"'
+expect block 'bash -c "pockets get x"'
+expect block "sh -c 'pockets get x'"
+expect block 'pockets get x | /bin/cat'
+expect block 'pockets get x | xargs echo'
+expect block 'pockets get x >> /dev/stdout'
+expect block 'pockets get x > /proc/self/fd/1'
+expect allow 'git commit -m "pockets _dir is internal"' # quoted text that is not run
+expect allow 'pockets armed --tab 7'
+fexpect() {
+  local want=$1 tool=$2 input=$3 got
+  if jq -n --arg t "$tool" --argjson i "$input" '{tool_name:$t,tool_input:$i}' | "$hook" | grep -q '"deny"'; then got=block; else got=allow; fi
+  if [ "$got" = "$want" ]; then echo "ok   $want: $tool $input"; else echo "FAIL want $want, got $got: $tool $input"; fails=$((fails+1)); fi
+}
+fexpect block Read '{"file_path":"/run/user/1000/pockets/openai"}'
+fexpect block Grep '{"pattern":".","path":"/run/user/1000/pockets"}'
+fexpect block Glob '{"pattern":"/tmp/pockets-1000/*"}'
+fexpect allow Read '{"file_path":"/home/me/src/pockets/README.md"}'
 
 # rexpect WANT LABEL JSON: run the guard on raw input.
 rexpect() {

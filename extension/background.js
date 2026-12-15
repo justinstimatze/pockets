@@ -27,7 +27,10 @@ const start = async (tab, fresh) => {
     const [{ result: loaded }] = await chrome.scripting.executeScript(
       { target: { tabId: tab }, func: () => typeof window.__pocketsCatch === "object" });
     if (!loaded) await chrome.scripting.executeScript({ target: { tabId: tab }, files: FILES });
-    await chrome.tabs.sendMessage(tab, { start: true, armed: watched.get(tab) || 0, fresh });
+    const armed = watched.get(tab) || 0;
+    const reply = await chrome.tabs.sendMessage(tab, { start: true, armed, fresh });
+    // The content script has looked at the page; pockets catch waits for this before saying armed.
+    if (armed > 0 && reply && reply.scanning && port) port.postMessage({ scanning: true, tab, id: nextId++ });
   } catch {
     // The tab is gone, or shows a page no extension may read, such as chrome://.
   }
@@ -49,10 +52,14 @@ const onHost = (msg) => {
 
 const connect = () => {
   port = chrome.runtime.connectNative(HOST);
-  port.onMessage.addListener((msg) => { retry = 1000; onHost(msg); });
+  const opened = Date.now();
+  port.onMessage.addListener(onHost);
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // read, so Chrome does not log it as unchecked
     port = null;
+    // A host that exits at once (no jq, say) is retried ever more slowly; one that ran a while, at once.
+    if (Date.now() - opened > 10000) retry = 1000;
+    for (const tab of watched.keys()) chrome.tabs.sendMessage(tab, { stop: true }).catch(() => {});
     for (const cb of pending.values()) cb(null);
     pending.clear();
     watched = new Map();
@@ -62,8 +69,10 @@ const connect = () => {
 };
 connect();
 
+// A page that finished loading is new, so its first report may lift a guard that waits for one. Any
+// other update retries a start that failed while the tab was busy; start does nothing twice.
 chrome.tabs.onUpdated.addListener((tab, info) => {
-  if (info.status === "complete" && watched.has(tab)) start(tab, true);
+  if (watched.has(tab)) start(tab, info.status === "complete");
 });
 
 const ask = (message, fallback, reply) => {

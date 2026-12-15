@@ -66,9 +66,12 @@ it still holds that value. Only one wait runs at a time.
   stdin, and a mode-600 file in the pockets directory. It is never logged, put in an argument, or
   sent in a reply.
 
-**The Claude Code hooks.** `pockets-guard.sh` blocks Bash commands that print a pocket's value, or
-that name a pocket's file by its path. `pockets-chrome-guard.sh` blocks Claude in Chrome tools that
-return page content while a tab may be showing a key. It refuses all browser tools if `jq` or
-`pockets` is missing. Both read only the command or tool input, so they reduce leaks but do not
-prevent them: a script that prints a value, or a browser tool other than Claude in Chrome, gets
-past them.
+**The Claude Code hooks.** `pockets-guard.sh` blocks Bash commands that print a pocket's value, and
+Bash, Read, Grep or Glob calls that name the pockets directory, its state files, or pockets'
+internal commands. `pockets-chrome-guard.sh` blocks Claude in Chrome tools that return page content
+while a tab may be showing a key. It refuses all browser tools if `jq` or `pockets` is missing.
+
+The hooks catch an agent's mistakes. A hostile or hijacked agent, such as one following
+instructions planted in a page, file or email, can still get a key into its transcript: both hooks read only the tool's input, so a command name built at run time, a value printed by a
+script, or a browser tool other than Claude in Chrome gets past them. An agent that can run commands
+as you can read your pockets. Keep keys out of reach of agents you do not trust with them.

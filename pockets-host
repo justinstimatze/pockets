@@ -26,16 +26,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 p=$here/pockets
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pockets-host.XXXXXX") || exit 1
 
-# Writes one message. It is built in a file and written with one cat, so a message from the watch
-# loop and an answer from the main loop cannot interleave: a pipe write of up to 4096 bytes is
-# atomic. Every byte order Chrome runs on for this host (x86-64, arm64) is little-endian.
+# Writes one message. The watch loop and the main loop both write, so each message is built in a
+# file and written whole while holding a lock (a mkdir, which macOS and Linux both have). Every
+# byte order Chrome runs on for this host (x86-64, arm64) is little-endian.
 send() {
   local s=$1 n f
   n=$(LC_ALL=C; printf '%s' "${#s}")
   f=$(mktemp "$tmp/m.XXXXXX") || return
   { printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) $(((n >> 16) & 255)) $(((n >> 24) & 255)))"
     printf '%s' "$s"; } > "$f"
+  until mkdir "$tmp/lock" 2>/dev/null; do sleep 0.01; done
   cat "$f"
+  rmdir "$tmp/lock" 2>/dev/null # gone if the host is exiting
   rm -f "$f"
 }
 
@@ -64,6 +66,11 @@ answer() {
   reply() { send "$(jq -cn --argjson id "$id" "$@")"; }
   tab=$(printf '%s' "$msg" | jq -r '.tab | numbers | tostring' 2>/dev/null)
   [[ $tab =~ ^[0-9]+$ ]] || { reply '{id:$id,stored:false,guarded:true,reason:"no tab"}'; return; }
+  if [ "$(printf '%s' "$msg" | jq -r '.scanning == true' 2>/dev/null)" = true ]; then
+    "$p" _scanning "$tab" 2>/dev/null
+    reply '{id:$id}'
+    return
+  fi
   if [ "$(printf '%s' "$msg" | jq -r '.clean == true' 2>/dev/null)" = true ]; then
     fresh=$(printf '%s' "$msg" | jq -r 'if .fresh == true then "fresh" else "" end')
     out=$("$p" _clean "$tab" "$fresh" 2>/dev/null) || out=guarded

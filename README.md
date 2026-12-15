@@ -27,15 +27,19 @@ the clipboard only when you ask.
     pockets rm openai
 
 When an agent needs a key from you, it runs `pockets grab openai --wait` before asking. You copy the
-key and are done: the waiting command moves it into the pocket. Text that does not look like a key
-stays on the clipboard, and so does a value already in a pocket, such as one another agent put
-there with `pockets use`. A git commit id or a long word with digits still looks like a key, so
-pass `--match REGEX` when you know the key's format. A clipboard manager keeps its own copy.
+key after that and are done: the waiting command moves it into the pocket. What was on the clipboard
+when it started is ignored. It takes the first copy that looks like a key: one word of 20 or more
+characters from letters, digits and `_+/=.:~-`, with at least one letter and one digit, that is not
+a URL, a path or a UUID. Anything else stays on the clipboard, and so does a value already in a
+pocket, such as one another agent put there with `pockets use`. A git commit id or a long word with
+digits still looks like a key, so pass `--match REGEX` when you know the key's format. A clipboard
+manager keeps its own copy.
 
 `set` stores a value from stdin (`pockets set name < file`, or piped from a command) and keeps it byte
 for byte, trailing newline included. `pockets set name VALUE` also works, but puts the value in your
-shell history, so use stdin for anything secret. `get` prints a value back exactly. `pockets --help`
-lists every command.
+shell history, so use stdin for anything secret. `grab`, `set` and `catch` replace a pocket that
+already has the name. `get` prints a value back exactly; a file it writes gets your umask's mode, so
+set `umask 077` first if that matters. `pockets --help` lists every command.
 
 ## Install
 
@@ -46,8 +50,15 @@ lists every command.
     chmod +x ~/.local/bin/pockets
 
 or clone the repository and run `make install` (copies it to `~/.local/bin`, `PREFIX=` to change).
-Only `make install` stamps the version from the git tag: a copy fetched with `curl` reports
-`pockets dev` for `pockets --version`.
+Only `make install` from a git clone stamps the version from the tag: a copy fetched with `curl`
+reports `pockets dev` for `pockets --version`.
+
+To uninstall, delete `~/.local/bin/pockets`. If you installed the extension or the hooks, also
+delete `~/.local/bin/pockets-host`, Chrome's native messaging manifest
+`io.github.justinstimatze.pockets.json` (in `~/.config/google-chrome/NativeMessagingHosts` on Linux,
+`~/Library/Application Support/Google/Chrome/NativeMessagingHosts` on macOS), the hooks in
+`~/.claude/hooks/pockets-*.sh` and their lines in `~/.claude/settings.json`, and remove the
+extension in `chrome://extensions`.
 
 **Platforms:** Linux (Wayland or X11) and macOS. CI runs the tests on both.
 
@@ -67,8 +78,9 @@ below also needs `jq`.
 Two habits keep a key out of an agent's transcript: the agent never prints it, and nobody pastes it
 into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
-> When you need me to copy a key, first start `pockets grab <name> --wait` yourself in the background,
-> then ask me to copy it; never ask me to run a command. Use it as `$(pockets get <name>)` inside
+> When you need me to copy a key, first start `pockets grab <name> --wait` yourself in the background
+> (with `--tab <id>` if the key is in a Chrome tab you drive), then ask me to copy it; never ask me to
+> run a command. Use it as `$(pockets get <name>)` inside
 > the command that needs it. Never print a pocket's value. To hand me a value, `pockets set <name>`
 > and tell me the name. Never write the system clipboard directly.
 
@@ -77,15 +89,18 @@ into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 An instruction gets forgotten, so the repository also ships a Claude Code hook that blocks any Bash
 command printing a pocket's value: a bare `pockets get`, one passed to `echo` or `printf`, sent to
 stderr, or piped into `cat`, `head` and the like. Captured uses (`$(pockets get x)`, `> file`, `|
-some-command`) run as normal. The hook is not part of the `curl` install: from a clone of the
-repository, run `make install-hook`, then add it to `~/.claude/settings.json`:
+some-command`) run as normal. It also blocks Bash, Read, Grep and Glob from naming the pockets
+directory, and pockets' internal commands. The hook is not part of the `curl` install: from a clone
+of the repository, run `make install-hook`, then add it to `~/.claude/settings.json`:
 
-    "hooks": { "PreToolUse": [ { "matcher": "Bash",
+    "hooks": { "PreToolUse": [ { "matcher": "Bash|Read|Grep|Glob",
       "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-guard.sh" } ] } ] }
 
-It reads the command text only. It misses a value captured into a variable and echoed in a later
-command, and a script that calls `pockets get` and prints the result itself. If `jq` is missing,
-it refuses every command that mentions `pockets get`.
+The hook catches an agent's mistakes. It does not stop an agent that sets out to read a key, for
+instance one following instructions planted in a page it read: it checks the command text only, so
+a value captured into a variable and echoed later, a command name built at run time, or a script
+that prints the value itself all get past it. If `jq` is missing, it refuses every tool call that
+mentions pockets.
 
 ## Catching a key from a vendor page
 
@@ -96,14 +111,19 @@ automated click as a user gesture, so a site's Copy button leaves the clipboard 
 hands it to pockets over native messaging, without the clipboard. The agent never sees it.
 
     pockets catch openai --tab 123 --vendor openai   # arm first, for the tab and the vendor
+    # pockets: armed; a key shown in tab 123 (openai) goes to openai, for 300s
     # ...the agent clicks Create in tab 123...
     # pockets: caught openai (164 chars)
 
+An agent runs `catch` in the background and clicks only after it prints `armed`, which it does once
+the extension is reading the tab. If the extension is not loaded, or the tab id is wrong, it warns
+after 5 seconds.
+
 The extension reads a tab only while a catch is armed for it, or while that tab's guard is up.
 The `pockets-host` program stays connected while Chrome runs and tells the extension which tabs
-those are; it puts its script into them and reads nothing else. It finds a key by its format: 104
-rules generated from gitleaks' list of key formats (`extension/rules.generated.js`), plus a few
-written by hand for keys gitleaks has no rule for (`extension/rules.js`). A key with no prefix, such
+those are; it puts its script into them and reads nothing else. It finds a key by its format: rules
+generated from gitleaks' list of key formats (`extension/rules.generated.js`), plus a few written
+by hand for keys gitleaks has no rule for (`extension/rules.js`). A key with no prefix, such
 as Mistral's or Cloudflare's, is looked for only on that vendor's key page. `--vendor` takes a
 rule's id or the part before its first dash, so `--vendor github` covers `github-pat` and
 `github-fine-grained-pat`. The host keeps a key only while a catch is armed for that tab and
@@ -142,9 +162,13 @@ What it does not cover:
 - **Other browser tools.** The hook covers only Claude in Chrome. A Playwright or CDP browser tool,
   a whole-desktop screenshot, and a page title or URL that contains the key are all outside it.
 - **Keys the rules miss.** A key in a format no rule matches is not caught. Nothing can mask it,
-  and the guard lifts on the next page load. Most rules come from gitleaks and have not been tried
-  against a real vendor's page.
-- **Frames and shadow DOM.** The extension reads only the top frame's light DOM.
+  and the guard lifts on the next page load. Most rules come from gitleaks; if one misses a
+  vendor's real key, please open an issue.
+- **A planted look-alike.** The first value matching the vendor's rule after arming is the one
+  kept. A page that shows a fake value of that format first, before the real key, fills the
+  catch with it. `pockets ls` shows its size; check the key works before relying on it.
+- **Frames and shadow DOM.** The extension reads only the top frame's light DOM, so a key shown in
+  an iframe is not caught.
 - **The extension id.** The id is fixed by the public key in `manifest.json`, so anyone can load an
   extension with the same id. `allowed_origins` keeps other extensions and web pages away from the
   host, but it does not prove the caller is this extension. Code already running as you can store
@@ -154,7 +178,7 @@ What it does not cover:
 
 Each pocket is a file named after it, with mode 600 (only you can read or write it), in
 `$POCKETS_DIR`, by default `$XDG_RUNTIME_DIR/pockets`. On most Linux systems that is a per-user
-directory in memory, cleared when you log out (unless lingering is enabled with `loginctl
+directory in memory, emptied at reboot and when you log out (unless lingering is enabled with `loginctl
 enable-linger`). Without `XDG_RUNTIME_DIR`, pockets uses `/run/user/<uid>/pockets` if that directory
 is yours, then `$TMPDIR/pockets-<uid>`, then `/tmp/pockets-<uid>`. On macOS that means `$TMPDIR`,
 which is on disk. The directory must be owned by you and must not be a symlink, or pockets refuses
