@@ -19,10 +19,16 @@ deny() {
 }
 
 input=$(cat)
-case "$input" in *pockets*get*) ;; *) exit 0 ;; esac
+case "$input" in *pockets*get*|*pockets/*|*pockets-*|*POCKETS_DIR*) ;; *) exit 0 ;; esac
 command -v jq >/dev/null || { echo "pockets guard: jq is not installed, so commands that mention pockets get are refused" >&2; exit 2; }
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
 [ -n "$cmd" ] || exit 0
+
+# A pocket's file named by its path, as in cat "$XDG_RUNTIME_DIR/pockets/openai", is refused
+# whatever the command does with it: pockets get is the way to read one.
+if printf '%s' "$cmd" | grep -Eq '(XDG_RUNTIME_DIR\}?|/run/user/[0-9]+|TMPDIR\}?|/tmp)/pockets(-[0-9]+)?/[A-Za-z0-9]|POCKETS_DIR\}?"?/[A-Za-z0-9]'; then
+  deny "This command names a pocket's file by its path. Read a pocket with pockets get, inside the command that needs it, as \$(pockets get NAME)."
+fi
 
 # One line with single spaces, so a quoted string spanning lines and doubled spaces are seen whole.
 flat=$(printf '%s' "$cmd" | tr '\n\t' '  ' | tr -s ' ')

@@ -3,11 +3,17 @@
 # and coding agents, so they stop overwriting each other through the one system clipboard.
 #
 #   pockets grab NAME          move what is on the system clipboard into a pocket, then clear it
+#   pockets grab NAME --wait [SECS] [--tab ID] [--match REGEX]
+#                              start before copying: wait up to SECS (default 300) for the next
+#                              copy that looks like a key (or matches REGEX), and move that one
 #   pockets set NAME [VALUE]   store VALUE, or stdin when no VALUE is given (use stdin for secrets)
 #   pockets get NAME           print a value, exactly as stored
 #   pockets use NAME           copy a value to the system clipboard; cleared again after 45 s
 #   pockets ls                 list names and sizes, never values
 #   pockets rm NAME            delete one pocket
+#   pockets catch NAME --tab ID --vendor V [SECS]
+#                              wait up to SECS (default 300) for the browser extension to send a
+#                              key newly shown in tab ID on vendor V's page, and keep it as NAME
 #   pockets --version
 #
 # Pockets are mode-600 files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your
@@ -90,6 +96,35 @@ store() {
   mv -f "$d/.$1.tmp.$$" "$d/$1"
 }
 
+# Marks a tab whose page may show a key, so the Chrome guard blocks reads of it until EXP.
+# MODE live: lifted once the extension finds no key showing; nav: only once the tab loads a page.
+guard() {
+  local d
+  d=$(dir) || exit 1
+  printf '%s %s\n' "$2" "$3" > "$d/.~tmp.$$"
+  mv -f "$d/.~tmp.$$" "$d/.~guard.$1"
+}
+
+# Whether a copied value looks like a key: one word of 20 or more characters with a letter and a
+# digit, not a URL, a path or a UUID. With a REGEX, whether the whole value matches it instead.
+keyish() {
+  local v=$1
+  if [ -n "${2:-}" ]; then [[ $v =~ ^($2)$ ]]; return; fi
+  [[ $v =~ ^[A-Za-z0-9_+/=.:~-]{20,}$ && $v == *[0-9]* && $v == *[A-Za-z]* && $v != *://* ]] || return 1
+  [[ $v =~ ^[/~.] ]] && return 1
+  [[ $v =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]] && return 1
+  return 0
+}
+
+# Whether a value is already held in some pocket of directory $1.
+in_pocket() {
+  local f
+  for f in "$1"/*; do
+    [ -f "$f" ] && [ "$(cat "$f"; printf x)" = "${2}x" ] && return 0
+  done
+  return 1
+}
+
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   set)
@@ -115,7 +150,56 @@ case "$cmd" in
       echo "pockets: $1 is on the clipboard" >&2
     fi ;;
   grab)
-    n=$(name "${1:-}")
+    n=$(name "${1:-}"); shift
+    if [ "${1:-}" = --wait ]; then
+      # Started before the person copies the key, so they only have to copy it: typing or pasting
+      # a command would replace the key on the clipboard. The first copy that changes the
+      # clipboard and looks like a key (or matches --match) is taken; a copy equal to a value
+      # already in a pocket, such as one put there by `pockets use`, is not. One wait at a time,
+      # since two could not tell whose key was copied. While it waits, browser reads are blocked
+      # in tab ID, or in every tab without --tab; afterwards tab ID stays blocked until it loads a
+      # new page, since the copied key is still showing there.
+      shift
+      t=300 tab=- match=
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --tab) tab=${2:-}; shift 2 ;;
+          --match) match=${2:-}; shift 2 ;;
+          *) t=$1; shift ;;
+        esac
+      done
+      [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
+      [[ $tab =~ ^([0-9]+|-)$ ]] || die "--tab takes a numeric tab id"
+      d=$(dir) || exit 1
+      lock=$d/.~waiting
+      if ! ln -s "$$:$tab" "$lock" 2>/dev/null; then
+        l=$(readlink "$lock" 2>/dev/null) || l=
+        kill -0 "${l%%:*}" 2>/dev/null && die "another grab --wait is already waiting for a copy"
+        rm -f "$lock"
+        ln -s "$$:$tab" "$lock" 2>/dev/null || die "another grab --wait is already waiting for a copy"
+      fi
+      # shellcheck disable=SC2329 # called by the EXIT trap
+      finish() { [ "$tab" = - ] || guard "$tab" $(( $(date +%s) + 600 )) nav; [ "$(readlink "$lock" 2>/dev/null)" = "$$:$tab" ] && rm -f "$lock"; }
+      trap finish EXIT
+      trap 'exit 130' INT TERM
+      end=$(( $(date +%s) + t ))
+      old=$(clip_paste || true)
+      echo "pockets: waiting ${t}s for a key to be copied into $n" >&2
+      while :; do
+        [ "$(date +%s)" -lt "$end" ] || die "no key was copied for $n within ${t}s"
+        sleep 0.5
+        v=$(clip_paste || true)
+        [ "$v" != "$old" ] || continue
+        old=$v
+        keyish "$v" "$match" || continue
+        in_pocket "$d" "$v" && continue
+        break
+      done
+      store "$n" "$v"
+      [ "$(clip_paste || true)" = "$v" ] && clip_clear
+      echo "pockets: moved the copied key into $n (${#v} chars) and cleared the clipboard" >&2
+      exit 0
+    fi
     v=$(clip_paste; printf x); v=${v%x}
     [ -n "$v" ] || die "the clipboard is empty"
     store "$n" "$v"
@@ -130,6 +214,159 @@ case "$cmd" in
   rm)
     f=$(pocket "${1:-}")
     rm -f "$f" ;;
+  catch)
+    # Arms one catch, for one tab and one vendor. The extension sends each key-shaped value it
+    # sees on a page once; one sent while no catch is armed is refused and never sent again, so a
+    # value already on the page cannot fill a later catch. Values sent while armed are kept as
+    # candidates (.~cand.NONCE.*). Two seconds after the first, the catch closes: one distinct
+    # value is stored as NAME, two or more are all dropped. The catch file .~catch.NAME holds the
+    # name, nonce, expiry, tab, vendor, this process's pid and the time it was armed, never a value. A guard file,
+    # .~guard.TAB, keeps browser reads on the tab blocked until the extension reports that the tab
+    # shows no key; if nothing was stored, until the tab loads a new page.
+    n=$(name "${1:-}"); shift
+    t=300 tab='' vendor=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --tab) tab=${2:-}; shift 2 ;;
+        --vendor) vendor=${2:-}; shift 2 ;;
+        *) t=$1; shift ;;
+      esac
+    done
+    [[ $t =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || die "SECS must be a whole number of seconds"
+    [[ $tab =~ ^[0-9]+$ ]] || die "--tab ID is required: the tab the key will be shown in"
+    [[ $vendor =~ ^[a-z0-9-]+$ ]] || die "--vendor V is required: the vendor's name in the extension's rules"
+    d=$(dir) || exit 1
+    now=$(date +%s)
+    for f in "$d"/.~catch.*; do
+      [ -f "$f" ] || continue
+      read -r cn cnonce cexp ctab cvendor cpid _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then
+        rm -f "$f" "$d"/.~cand."$cnonce".*; continue
+      fi
+      [ "$cn" = "$n" ] && die "a catch for $n is already armed"
+      [ "$ctab" = "$tab" ] && [ "$cvendor" = "$vendor" ] && die "another catch is already armed for tab $tab ($vendor)"
+    done
+    f=$d/.~catch.$n
+    nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    exp=$(( now + t ))
+    (set -C; printf '%s %s %s %s %s %s %s\n' "$n" "$nonce" "$exp" "$tab" "$vendor" "$$" "$now" > "$f") 2>/dev/null \
+      || die "a catch for $n is already armed"
+    guard "$tab" $(( exp + 600 )) live
+    close() { if [ "$(cut -d' ' -f2 "$f" 2>/dev/null)" = "$nonce" ]; then rm -f "$f"; fi; }
+    failed() { close; rm -f "$d"/.~cand."$nonce".*; guard "$tab" $(( $(date +%s) + 600 )) nav; die "$1"; }
+    trap 'failed "interrupted; nothing was stored for $n"' INT TERM
+    echo "pockets: armed; a key shown in tab $tab ($vendor) goes to $n, for ${t}s" >&2
+    first=
+    while [ "$(date +%s)" -lt "$exp" ]; do
+      sleep 0.5
+      set -- "$d"/.~cand."$nonce".*
+      [ -f "$1" ] || continue
+      first=${first:-$(date +%s)}
+      [ "$(date +%s)" -ge $(( first + 2 )) ] || continue
+      close
+      set -- "$d"/.~cand."$nonce".*
+      v=$(cat "$1"; printf x); v=${v%x}
+      same=1
+      for c in "$@"; do [ "$(cat "$c"; printf x)" = "${v}x" ] || same=0; done
+      rm -f "$@"
+      [ $same = 1 ] || failed "different keys were shown in tab $tab, so none was stored for $n; the tab stays guarded until it loads a new page"
+      store "$n" "$v"
+      echo "pockets: caught $n (${#v} chars)" >&2
+      exit 0
+    done
+    failed "nothing was caught for $n within ${t}s; tab $tab stays guarded until it loads a new page, or for 10 minutes" ;;
+  armed)
+    # Exit 0 while browser reads must be blocked: in the tab given with --tab, or with no --tab in
+    # any tab. That is while a catch is armed for the tab, while a guard file for it is unexpired,
+    # or while a grab --wait is waiting for that tab or for every tab. Used by the Chrome guard.
+    tab=-; [ "${1:-}" = --tab ] && tab=${2:--}
+    d=$(dir) || exit 2 # an error must not read as "not guarded"
+    now=$(date +%s)
+    for f in "$d"/.~catch.*; do
+      [ -f "$f" ] || continue
+      read -r _ _ cexp ctab _ cpid _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      [ "$tab" = - ] || [ "$ctab" = "$tab" ] && exit 0
+    done
+    for f in "$d"/.~guard.*; do
+      gt=${f##*/.~guard.}
+      [[ $gt =~ ^[0-9]+$ ]] && [ -f "$f" ] || continue
+      read -r gexp _ < "$f" || continue
+      [ "$now" -lt "${gexp:-0}" ] || { rm -f "$f"; continue; }
+      [ "$tab" = - ] || [ "$gt" = "$tab" ] && exit 0
+    done
+    l=$(readlink "$d/.~waiting" 2>/dev/null) || exit 1
+    kill -0 "${l%%:*}" 2>/dev/null || exit 1
+    [ "$tab" = - ] || [ "${l#*:}" = - ] || [ "${l#*:}" = "$tab" ] && exit 0
+    exit 1 ;;
+  _dir)
+    dir ;;
+  watched)
+    # Prints one line per tab the browser extension should scan, "TAB ARMED": a tab with a catch
+    # armed (ARMED is when, in seconds since 1970) or a guard up (ARMED is 0). Used by pockets-host.
+    d=$(dir) || exit 1
+    now=$(date +%s)
+    seen=" "
+    for f in "$d"/.~catch.*; do
+      [ -f "$f" ] || continue
+      read -r _ _ cexp ctab _ cpid carmed _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      [[ $ctab =~ ^[0-9]+$ ]] || continue
+      printf '%s %s\n' "$ctab" "${carmed:-0}"; seen="$seen$ctab "
+    done
+    for f in "$d"/.~guard.*; do
+      gt=${f##*/.~guard.}
+      [[ $gt =~ ^[0-9]+$ ]] && [ -f "$f" ] || continue
+      read -r gexp _ < "$f" || continue
+      [ "$now" -lt "${gexp:-0}" ] || continue
+      case "$seen" in *" $gt "*) ;; *) printf '%s 0\n' "$gt"; seen="$seen$gt " ;; esac
+    done ;;
+  _deliver)
+    # Called by pockets-host as `_deliver TAB RULE` with a value on stdin, RULE being the id of the
+    # extension rule that found it. The value is kept as a candidate of the catch armed for that
+    # tab whose vendor the rule belongs to, if there is one; `catch` decides.
+    tab=${1:-} rule=${2:-}
+    [[ $tab =~ ^[0-9]+$ && $rule =~ ^[a-z0-9-]+$ ]] || { echo "no tab or rule"; exit 3; }
+    d=$(dir) || exit 1
+    v=$(head -c 4097; printf x); v=${v%x}
+    [[ ${#v} -le 4096 && $v =~ ^[[:graph:]]+$ ]] || { echo "not a key"; exit 3; }
+    now=$(date +%s)
+    for f in "$d"/.~catch.*; do
+      [ -f "$f" ] || continue
+      read -r cn nonce cexp ctab cvendor cpid _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || [ "$ctab" != "$tab" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      # The rule's id, or the part of it before a dash: --vendor github takes a github-pat.
+      [ "$cvendor" = "$rule" ] || [[ $rule == "$cvendor"-* ]] || continue
+      c=$d/.~cand.$nonce.$$
+      printf '%s' "$v" > "$d/.~tmp.$$"
+      mv -f "$d/.~tmp.$$" "$c"
+      # The catch may have closed meanwhile; then this value was not seen, so take it back.
+      [ -f "$f" ] || { rm -f "$c"; echo "not armed"; exit 3; }
+      n=$(name "$cn") || exit 3
+      printf '%s' "$n"
+      exit 0
+    done
+    echo "not armed"; exit 3 ;;
+  _clean)
+    # Called by pockets-host as `_clean TAB [fresh]` when the extension finds no key showing in a
+    # tab; "fresh" means a page that has just loaded. Lifts the tab's guard unless a catch or wait
+    # still covers the tab, or the guard needs a new page and this is not one. Prints guarded or
+    # clear.
+    tab=${1:-}
+    [[ $tab =~ ^[0-9]+$ ]] || { echo guarded; exit 3; }
+    d=$(dir) || exit 1
+    f=$d/.~guard.$tab
+    [ -f "$f" ] || { echo clear; exit 0; }
+    now=$(date +%s)
+    for c in "$d"/.~catch.*; do
+      [ -f "$c" ] || continue
+      read -r _ _ cexp ctab _ cpid _ < "$c" || continue
+      [ "$ctab" = "$tab" ] && [ "$now" -lt "${cexp:-0}" ] && kill -0 "${cpid:-x}" 2>/dev/null && { echo guarded; exit 0; }
+    done
+    read -r gexp mode < "$f" || mode=nav
+    if [ "$now" -lt "${gexp:-0}" ] && [ "$mode" = nav ] && [ "${2:-}" != fresh ]; then echo guarded; exit 0; fi
+    rm -f "$f"
+    echo clear ;;
   --version|version) echo "pockets $VERSION" ;;
   -h|--help|help|"") usage ;;
   *) echo "pockets: unknown command $cmd" >&2; usage 1 ;;

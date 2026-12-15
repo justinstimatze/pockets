@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- A stand-in for a vendor's key page: Create shows a fresh fake key once, the way dashboards do.
+     Serve it on 127.0.0.1 (python3 -m http.server -b 127.0.0.1 8765 -d extension/test) to try
+     pockets catch end to end without minting a real key. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>pockets catch test page</title></head>
+<body>
+  <h1>Fake API keys</h1>
+  <button id="create">Create key</button>
+  <p id="shown"></p>
+  <script>
+    document.getElementById("create").addEventListener("click", () => {
+      const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+      const r = crypto.getRandomValues(new Uint8Array(24));
+      const key = "pockets-test-" + Array.from(r, (b) => abc[b % abc.length]).join("");
+      document.getElementById("shown").textContent = "Your new key (shown once): " + key;
+    });
+  </script>
+</body>
+</html>

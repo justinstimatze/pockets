@@ -26,6 +26,12 @@ the clipboard only when you ask.
     pockets ls                                # names and sizes, never values
     pockets rm openai
 
+When an agent needs a key from you, it runs `pockets grab openai --wait` before asking. You copy the
+key and are done: the waiting command moves it into the pocket. Text that does not look like a key
+stays on the clipboard, and so does a value already in a pocket, such as one another agent put
+there with `pockets use`. A git commit id or a long word with digits still looks like a key, so
+pass `--match REGEX` when you know the key's format. A clipboard manager keeps its own copy.
+
 `set` stores a value from stdin (`pockets set name < file`, or piped from a command) and keeps it byte
 for byte, trailing newline included. `pockets set name VALUE` also works, but puts the value in your
 shell history, so use stdin for anything secret. `get` prints a value back exactly. `pockets --help`
@@ -61,7 +67,8 @@ below also needs `jq`.
 Two habits keep a key out of an agent's transcript: the agent never prints it, and nobody pastes it
 into the chat. A line like this in your `CLAUDE.md` or `AGENTS.md` sets both:
 
-> When I copy a key for you, run `pockets grab <name>` and use it as `$(pockets get <name>)` inside
+> When you need me to copy a key, first start `pockets grab <name> --wait` yourself in the background,
+> then ask me to copy it; never ask me to run a command. Use it as `$(pockets get <name>)` inside
 > the command that needs it. Never print a pocket's value. To hand me a value, `pockets set <name>`
 > and tell me the name. Never write the system clipboard directly.
 
@@ -79,6 +86,69 @@ repository, run `make install-hook`, then add it to `~/.claude/settings.json`:
 It reads the command text only. It misses a value captured into a variable and echoed in a later
 command, and a script that calls `pockets get` and prints the result itself. If `jq` is missing,
 it refuses every command that mentions `pockets get`.
+
+## Catching a key from a vendor page
+
+Most vendors show a new key once, on a web page, and expect you to copy it. Copying it yourself
+works with `pockets grab`, but an agent driving the browser cannot: Chrome does not count an
+automated click as a user gesture, so a site's Copy button leaves the clipboard unchanged. The
+`extension/` directory holds a small Chrome extension that reads the key off the page instead and
+hands it to pockets over native messaging, without the clipboard. The agent never sees it.
+
+    pockets catch openai --tab 123 --vendor openai   # arm first, for the tab and the vendor
+    # ...the agent clicks Create in tab 123...
+    # pockets: caught openai (164 chars)
+
+The extension reads a tab only while a catch is armed for it, or while that tab's guard is up.
+The `pockets-host` program stays connected while Chrome runs and tells the extension which tabs
+those are; it puts its script into them and reads nothing else. It finds a key by its format: 104
+rules generated from gitleaks' list of key formats (`extension/rules.generated.js`), plus a few
+written by hand for keys gitleaks has no rule for (`extension/rules.js`). A key with no prefix, such
+as Mistral's or Cloudflare's, is looked for only on that vendor's key page. `--vendor` takes a
+rule's id or the part before its first dash, so `--vendor github` covers `github-pat` and
+`github-fine-grained-pat`. The host keeps a key only while a catch is armed for that tab and
+vendor. A key already on the page when the catch was armed is skipped. If two different keys arrive
+within two seconds, neither is stored. Once stored, the key on the page is replaced with
+`[saved to pockets as openai]`. Several agents can share one browser, since a catch takes keys only
+from its own tab.
+
+To install, from a clone:
+
+1. `make install-extension` installs `pockets-host` and registers it with Chrome.
+2. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked and choose
+   the `extension` directory. Chrome allows no other way to add an unpacked extension. It needs
+   Chrome 125 or later, and asks to read all sites so that it can read whichever tab a catch is
+   armed for. The extension runs from your clone, so a `git pull` changes the code Chrome runs:
+   reload it there.
+
+To update the generated rules, run `extension/gen-rules.py` on a copy of gitleaks'
+`config/gitleaks.toml`, as `make rules` does.
+
+`extension/test/index.html` is a stand-in key page for trying it without minting a real key.
+
+`make install-hook` also installs `pockets-chrome-guard.sh`, a Claude Code hook for the Claude in
+Chrome tools. From the moment a catch is armed for a tab, it blocks screenshots, `find`, page reads,
+JavaScript, GIF recording and `browser_batch` on that tab. Clicks, typing and navigation stay
+allowed, so find the button that reveals the key before arming. The block lifts once the extension
+has masked the key and finds no key left on the page. If nothing was caught, it lifts when the tab
+loads a new page, or after 10 minutes. `pockets grab --wait --tab ID` blocks the same way, since the
+key you copy stays on the page. Add the hook with:
+
+    { "matcher": "mcp__claude-in-chrome__.*",
+      "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-chrome-guard.sh" } ] }
+
+What it does not cover:
+
+- **Other browser tools.** The hook covers only Claude in Chrome. A Playwright or CDP browser tool,
+  a whole-desktop screenshot, and a page title or URL that contains the key are all outside it.
+- **Keys the rules miss.** A key in a format no rule matches is not caught. Nothing can mask it,
+  and the guard lifts on the next page load. Most rules come from gitleaks and have not been tried
+  against a real vendor's page.
+- **Frames and shadow DOM.** The extension reads only the top frame's light DOM.
+- **The extension id.** The id is fixed by the public key in `manifest.json`, so anyone can load an
+  extension with the same id. `allowed_origins` keeps other extensions and web pages away from the
+  host, but it does not prove the caller is this extension. Code already running as you can store
+  a value in an armed catch, and it could read your pockets anyway.
 
 ## Where pockets live
 

@@ -51,4 +51,58 @@ printf '%s' '{"tool_name":"Bash","tool_input":{"command":"pockets get openai"}}'
 got=$?
 if [ "$got" = 2 ]; then echo "ok   refuses when jq is missing"; else echo "FAIL want exit 2 without jq, got $got"; fails=$((fails+1)); fi
 
+# The browser guard, against a real pockets in a throwaway directory with a catch armed for tab 7.
+guard=$(cd "$(dirname "$0")" && pwd)/claude-chrome-guard.sh
+gdir=$(mktemp -d); trap 'rm -rf "$nojq" "$gdir"' EXIT
+export POCKETS_DIR=$gdir/p POCKETS_BIN
+POCKETS_BIN=$(cd "$(dirname "$0")/.." && pwd)/pockets
+gexpect() {
+  local want=$1 tool=$2 action=$3 tab=$4 got
+  if jq -n --arg t "mcp__claude-in-chrome__$tool" --arg a "$action" --argjson tab "$tab" \
+      '{tool_name:$t,tool_input:({action:$a,tabId:$tab}|with_entries(select(.value != "" and .value != null)))}' \
+      | "$guard" | grep -q '"deny"'; then got=block; else got=allow; fi
+  if [ "$got" = "$want" ]; then echo "ok   guard $want: $tool $action tab $tab"; else echo "FAIL guard want $want, got $got: $tool $action tab $tab"; fails=$((fails+1)); fi
+}
+expect block 'cat "$XDG_RUNTIME_DIR/pockets/openai"'
+expect block 'cat /run/user/1000/pockets/openai'
+expect block 'head -c 99 "${POCKETS_DIR}/openai"'
+expect allow 'ls "$XDG_RUNTIME_DIR/pockets/"'
+expect allow 'cat "$POCKETS_DIR/.~guard.7"'
+
+# rexpect WANT LABEL JSON: run the guard on raw input.
+rexpect() {
+  local got
+  if printf '%s' "$3" | "$guard" | grep -q '"deny"'; then got=block; else got=allow; fi
+  if [ "$got" = "$1" ]; then echo "ok   guard $1: $2"; else echo "FAIL guard want $1, got $got: $2"; fails=$((fails+1)); fi
+}
+gexpect allow computer screenshot 7
+"$POCKETS_BIN" catch k 30 --tab 7 --vendor test 2>/dev/null & gpid=$!
+for _ in $(seq 1 30); do "$POCKETS_BIN" armed --tab 7 && break; sleep 0.1; done
+gexpect block computer screenshot 7
+gexpect block computer zoom 7
+gexpect block computer scroll 7
+gexpect block computer "" 7
+gexpect block get_page_text "" 7
+gexpect block read_page "" 7
+gexpect block find "" 7
+gexpect block javascript_tool "" 7
+gexpect block gif_creator "" 7
+gexpect block browser_batch "" null
+rexpect block "browser_batch naming tab 8 but reading tab 7" \
+  '{"tool_name":"mcp__claude-in-chrome__browser_batch","tool_input":{"tabId":8,"actions":[{"tool":"get_page_text","tabId":7}]}}'
+gexpect allow computer left_click 7
+gexpect allow computer type 7
+gexpect allow navigate "" 7
+gexpect allow computer screenshot 8
+gexpect allow get_page_text "" 8
+kill $gpid 2>/dev/null; wait $gpid 2>/dev/null
+gexpect block computer screenshot 7
+echo "(the tab stays guarded after a failed catch, until it loads a new page)"
+"$POCKETS_BIN" _clean 7 fresh >/dev/null
+gexpect allow computer screenshot 7
+POCKETS_BIN=$gdir/missing gexpect block computer screenshot 8
+POCKETS_DIR=$gdir/notadir; : > "$gdir/notadir"
+gexpect block computer screenshot 8
+POCKETS_DIR=$gdir/p
+
 if [ $fails = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
