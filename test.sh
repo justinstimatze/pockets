@@ -187,6 +187,10 @@ clean 7 fresh >/dev/null
 (sleep 0.5; $p _scanning 7) & POCKETS_SCAN_WAIT=5 $p catch quick 2 --tab 7 --vendor test 2>"$work/quick.err"
 check "catch does not warn once the extension says it is reading" "$(grep -c 'not reading' "$work/quick.err")" "0"
 check "the scanning note is used up" "$(set -- "$POCKETS_DIR"/.~scan.*; [ -e "$1" ] && echo $# || echo 0)" "0"
+# reload-extension leaves a note for the host, and gives up if no host takes it.
+check "reload-extension fails with no host running" "$($p reload-extension 2>/dev/null; echo $?)" "1"
+check "it removes its note when it gives up" "$(set -- "$POCKETS_DIR"/.~reload; [ -e "$1" ] && echo 1 || echo 0)" "0"
+check "the host passes a reload on" "$( ($p reload-extension 2>/dev/null &) ; sleep 1 | "$host" | unframe | jq -r 'select(.reload) | .reload')" "true"
 clean 7 fresh >/dev/null
 $p rm caught
 

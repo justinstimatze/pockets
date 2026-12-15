@@ -31,7 +31,7 @@ all=$(printf '%s' "$input" | jq -r '[.tool_input | .. | strings] | join("\n")' 2
 if printf '%s' "$all" | grep -Eq '(XDG_RUNTIME_DIR\}?|/run/user/([0-9]+|\$\(id -u\)|\$\{?UID\}?)|TMPDIR\}?|/tmp)/pockets(-[0-9]+)?([/"'"'"' *]|$)|\$\{?POCKETS_DIR'; then
   deny "This names the pockets directory by its path. Read a pocket with pockets get, inside the command that needs it, as \$(pockets get NAME); list them with pockets ls."
 fi
-internal='(^|[^A-Za-z0-9_-])pockets +_[a-z]|\.~(catch|guard|cand|scan|tmp|waiting)'
+internal='(^|[^A-Za-z0-9_-])pockets +_[a-z]|\.~(catch|guard|cand|scan|tmp|waiting|reload)'
 internal_msg="pockets' internal commands and state files are for pockets-host only. To see whether a tab is guarded, run pockets armed --tab ID."
 
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0

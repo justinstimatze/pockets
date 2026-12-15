@@ -139,7 +139,7 @@ To install, from a clone:
    the `extension` directory. Chrome allows no other way to add an unpacked extension. It needs
    Chrome 125 or later, and asks to read all sites so that it can read whichever tab a catch is
    armed for. The extension runs from your clone, so a `git pull` changes the code Chrome runs:
-   reload it there.
+   run `pockets reload-extension` to make Chrome load it again.
 
 To update the generated rules, run `extension/gen-rules.py` on a copy of gitleaks'
 `config/gitleaks.toml`, as `make rules` does.

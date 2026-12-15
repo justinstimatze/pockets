@@ -46,6 +46,8 @@ const startNow = async (tab, fresh) => {
 };
 
 const onHost = (msg) => {
+  // pockets reload-extension: reread the extension's files from disk, as after a git pull.
+  if (msg.reload === true) { chrome.runtime.reload(); return; }
   if (Array.isArray(msg.watch)) {
     const next = new Map(msg.watch.map((w) => [w.tab, w.armed]));
     for (const [tab, armed] of next) if (watched.get(tab) !== armed) { watched.set(tab, armed); start(tab, false); }

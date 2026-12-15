@@ -49,6 +49,7 @@ watch_loop() {
   local last="" cur f any
   while kill -0 "$main" 2>/dev/null; do
     any=0
+    if [ -e "$d/.~reload" ]; then rm -f "$d/.~reload"; send '{"reload":true}'; fi
     for f in "$d"/.~catch.* "$d"/.~guard.*; do [ -e "$f" ] && { any=1; break; }; done
     if [ $any = 1 ]; then cur=$("$p" watched 2>/dev/null | sort -n); else cur=""; fi
     if [ "$cur" != "$last" ]; then

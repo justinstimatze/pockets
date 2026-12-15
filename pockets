@@ -14,6 +14,7 @@
 #   pockets catch NAME --tab ID --vendor V [SECS]
 #                              wait up to SECS (default 300) for the browser extension to send a
 #                              key newly shown in tab ID on vendor V's page, and keep it as NAME
+#   pockets reload-extension   make Chrome reload the extension from its files, as after a git pull
 #   pockets --version
 #
 # Pockets are mode-600 files in $POCKETS_DIR, default $XDG_RUNTIME_DIR/pockets: private to your
@@ -310,6 +311,16 @@ case "$cmd" in
     kill -0 "${l%%:*}" 2>/dev/null || exit 1
     [ "$tab" = - ] || [ "${l#*:}" = - ] || [ "${l#*:}" = "$tab" ] && exit 0
     exit 1 ;;
+  reload-extension)
+    # pockets-host sees this file within a second and tells the extension to reload itself.
+    d=$(dir) || exit 1
+    : > "$d/.~reload"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 0.3
+      [ -e "$d/.~reload" ] || { echo "pockets: the extension is reloading" >&2; exit 0; }
+    done
+    rm -f "$d/.~reload"
+    die "the extension did not answer; is Chrome running with it loaded? Reload it in chrome://extensions" ;;
   _dir)
     dir ;;
   watched)
