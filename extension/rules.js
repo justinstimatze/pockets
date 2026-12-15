@@ -30,8 +30,10 @@ const POCKETS_RULES = [
   { vendor: "tailscale", hosts: ["login.tailscale.com"],
     pattern: /\btskey-[a-z]+-[A-Za-z0-9]+-[A-Za-z0-9]{20,}\b/g },
   // Mistral and Cloudflare keys have no prefix, so only their key pages are searched.
+  // Older Mistral keys are 32 letters and digits; newer ones are 45 characters and include
+  // underscores.
   { vendor: "mistral", hosts: ["admin.mistral.ai", "console.mistral.ai"], path: /api-keys/,
-    pattern: /\b[A-Za-z0-9]{32}\b/g },
+    pattern: /\b(?:[A-Za-z0-9]{32}|[A-Za-z0-9_]{45})\b/g },
   { vendor: "cloudflare", hosts: ["dash.cloudflare.com"], path: /api-tokens/,
     pattern: /\b[A-Za-z0-9_-]{40}\b/g },
   // A local test page, so the whole path can be exercised without minting a real key.
