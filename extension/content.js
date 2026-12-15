@@ -21,6 +21,7 @@ if (typeof window.__pocketsCatch !== "object") {
     let fresh = false; // whether the first scan's report may say the page has just loaded
     let baseline = false; // whether the first scan's keys predate the arming
     let pinging = false;
+    let freshPending = false; // a start message said this page has just loaded
     let running = false;
     let interval = null;
     let timer = null;
@@ -66,14 +67,16 @@ if (typeof window.__pocketsCatch !== "object") {
       return found;
     };
 
+    // A report says "fresh" if this page has been called fresh by any start message so far.
     const report = (isFresh) => {
+      if (isFresh) freshPending = true;
       if (pinging) return;
       pinging = true;
-      const go = (f) => chrome.runtime.sendMessage({ clean: true, fresh: f }, (reply) => {
+      const go = () => chrome.runtime.sendMessage({ clean: true, fresh: freshPending }, (reply) => {
         if (chrome.runtime.lastError || !reply || !reply.guarded || !running) { pinging = false; return; }
-        setTimeout(() => { if (dirty || !running) pinging = false; else go(false); }, 2000);
+        setTimeout(() => { if (dirty || !running) pinging = false; else go(); }, 2000);
       });
-      go(isFresh);
+      go();
     };
 
     const send = (value) => {
@@ -116,6 +119,8 @@ if (typeof window.__pocketsCatch !== "object") {
           interval = setInterval(scan, 1000);
           scan();
         }
+        // Chrome may start the script while the page is loading, and say it has loaded only later.
+        if (msg.fresh === true && dirty === false) report(true);
         reply({ scanning: true });
       } else if (msg && msg.stop) {
         running = false;
