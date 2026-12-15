@@ -21,6 +21,7 @@ install:
 
 # Registers pockets-host with Chrome. Loading the extension itself is a step in Chrome: see README.
 install-extension: install
+	@command -v jq >/dev/null || { echo "install-extension needs jq"; exit 1; }
 	install -d "$(CHROME_HOSTS)"
 	jq -n --arg path "$(PREFIX)/bin/pockets-host" --arg origin "chrome-extension://$(EXTENSION_ID)/" \
 	  '{name:"$(HOST_NAME)",description:"pockets catch",path:$$path,type:"stdio",allowed_origins:[$$origin]}' \

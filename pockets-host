@@ -2,13 +2,19 @@
 # pockets-host: the Chrome native messaging host for the pockets catch extension.
 #
 # Chrome starts it once per message. It reads one message, a 4-byte length in native byte order
-# followed by that many bytes of JSON ({"value", "vendor", "origin", "tab"}), and passes
-# the value to `pockets _deliver`, which stores it only while `pockets catch` is armed. It answers
-# with {"stored": true, "name": NAME} or {"stored": false, "reason": ...}. The value is never
-# written anywhere but the pocket, and never logged.
+# followed by that many bytes of JSON, and answers with one. Two kinds of message come from the
+# extension's background worker:
 #
+#   {"value", "vendor", "tab"}   a key-shaped value seen in a tab, passed to `pockets _deliver`,
+#                                which keeps it only while `pockets catch` is armed for that tab
+#                                and vendor. Answer: {"stored": true, "name"} or {"stored": false,
+#                                "reason"}.
+#   {"clean": true, "fresh", "tab"}  the tab shows no key; passed to `pockets _clean`, which may
+#                                lift the tab's guard. Answer: {"guarded": true|false}.
+#
+# The value is never written anywhere but the pockets directory, and never logged or echoed.
 # It runs pockets from its own directory, so install both side by side (make install does).
-# Needs jq and od.
+# Needs jq, od and dd.
 set -uo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,16 +29,23 @@ reply() {
 }
 refuse() { reply "$(jq -cn --arg r "$1" '{stored:false,reason:$r}')"; }
 
-command -v jq >/dev/null || refuse "jq is not installed"
+command -v jq >/dev/null || reply '{"stored":false,"guarded":true,"reason":"jq is not installed"}'
 len=$(dd bs=1 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
 [[ $len =~ ^[0-9]+$ ]] && [ "$len" -gt 0 ] && [ "$len" -le 65536 ] || refuse "bad message length"
 msg=$(dd bs=1 count="$len" 2>/dev/null)
 
-tab=$(printf '%s' "$msg" | jq -r '.tab // "-" | tostring')
-vendor=$(printf '%s' "$msg" | jq -r '.vendor // "-"')
-[[ $tab =~ ^[0-9]+$ ]] || tab=-
-[[ $vendor =~ ^[a-z0-9-]+$ ]] || vendor=-
-if out=$(printf '%s' "$msg" | jq -j '.value // empty' | "$here/pockets" _deliver "$tab" "$vendor" 2>/dev/null); then
+tab=$(printf '%s' "$msg" | jq -r '.tab | numbers | tostring' 2>/dev/null)
+[[ $tab =~ ^[0-9]+$ ]] || refuse "no tab"
+
+if [ "$(printf '%s' "$msg" | jq -r '.clean == true' 2>/dev/null)" = true ]; then
+  fresh=$(printf '%s' "$msg" | jq -r 'if .fresh == true then "fresh" else "" end')
+  out=$("$here/pockets" _clean "$tab" "$fresh" 2>/dev/null) || out=guarded
+  reply "$(jq -cn --arg o "$out" '{guarded: ($o != "clear")}')"
+fi
+
+vendor=$(printf '%s' "$msg" | jq -r '.vendor | strings' 2>/dev/null)
+[[ $vendor =~ ^[a-z0-9-]+$ ]] || refuse "no vendor"
+if out=$(printf '%s' "$msg" | jq -j '.value | strings' | "$here/pockets" _deliver "$tab" "$vendor" 2>/dev/null); then
   reply "$(jq -cn --arg n "$out" '{stored:true,name:$n}')"
 fi
 refuse "${out:-not stored}"

@@ -28,7 +28,9 @@ the clipboard only when you ask.
 
 When an agent needs a key from you, it runs `pockets grab openai --wait` before asking. You copy the
 key and are done: the waiting command moves it into the pocket. Text that does not look like a key
-stays on the clipboard.
+stays on the clipboard, and so does a value already in a pocket, such as one another agent put
+there with `pockets use`. A git commit id or a long word with digits still looks like a key, so
+pass `--match REGEX` when you know the key's format. A clipboard manager keeps its own copy.
 
 `set` stores a value from stdin (`pockets set name < file`, or piped from a command) and keeps it byte
 for byte, trailing newline included. `pockets set name VALUE` also works, but puts the value in your
@@ -90,36 +92,53 @@ it refuses every command that mentions `pockets get`.
 Most vendors show a new key once, on a web page, and expect you to copy it. Copying it yourself
 works with `pockets grab`, but an agent driving the browser cannot: Chrome does not count an
 automated click as a user gesture, so a site's Copy button leaves the clipboard unchanged. The
-`extension/` directory holds a small Chrome extension that takes the key off the page instead and
-hands it to pockets over native messaging, so it never passes through the clipboard or the agent.
+`extension/` directory holds a small Chrome extension that reads the key off the page instead and
+hands it to pockets over native messaging, without the clipboard. The agent never sees it.
 
-    pockets catch openai --tab 123     # arm: the next key shown in tab 123 goes to the openai pocket
+    pockets catch openai --tab 123 --vendor openai   # arm first, for the tab and the vendor
     # ...the agent clicks Create in tab 123...
     # pockets: caught openai (164 chars)
 
 The extension runs only on the vendor sites listed in `extension/manifest.json`. It finds a key by
 its format, using gitleaks' patterns where gitleaks has one (see `extension/rules.js`), and sends
-each match to the `pockets-host` program. The host stores a key only while a catch is armed for
-that tab, then the catch is spent. Once stored, the key on the page is replaced with
-`[saved to pockets as openai]`, so a later screenshot shows no key. Several agents can share one
-browser: a catch with `--tab` takes keys only from that tab, and when two catches without a tab
-could both take a key, it is refused.
+each new match once to the `pockets-host` program. The vendor is worked out from the page's address
+and the match. The host keeps a key only while a catch is armed for that tab and vendor. A key that
+was already on the page before the catch was armed is refused and never sent again. If two different
+keys arrive within two seconds, neither is stored. Once stored, the key on the page is replaced with
+`[saved to pockets as openai]`. Several agents can share one browser, since a catch takes keys only
+from its own tab.
 
 To install, from a clone:
 
 1. `make install-extension` installs `pockets-host` and registers it with Chrome.
 2. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked and choose
-   the `extension` directory. Chrome allows no other way to add an unpacked extension.
+   the `extension` directory. Chrome allows no other way to add an unpacked extension. The
+   extension runs from your clone, so a `git pull` changes the code Chrome runs: reload it there.
 
 `extension/test/index.html` is a stand-in key page for trying it without minting a real key.
 
 `make install-hook` also installs `pockets-chrome-guard.sh`, a Claude Code hook for the Claude in
-Chrome tools. While a catch is armed for a tab, it blocks screenshots, `find` and page reads on that
-tab, so the agent cannot read the key before the extension has caught and masked it; clicks and
-navigation stay allowed. Find the button that reveals the key before arming. Add it with:
+Chrome tools. From the moment a catch is armed for a tab, it blocks screenshots, `find`, page reads,
+JavaScript, GIF recording and `browser_batch` on that tab. Clicks, typing and navigation stay
+allowed, so find the button that reveals the key before arming. The block lifts once the extension
+has masked the key and finds no key left on the page. If nothing was caught, it lifts when the tab
+loads a new page, or after 10 minutes. `pockets grab --wait --tab ID` blocks the same way, since the
+key you copy stays on the page. Add the hook with:
 
     { "matcher": "mcp__claude-in-chrome__.*",
       "hooks": [ { "type": "command", "command": "~/.claude/hooks/pockets-chrome-guard.sh" } ] }
+
+What it does not cover:
+
+- **Other browser tools.** The hook covers only Claude in Chrome. A Playwright or CDP browser tool,
+  a whole-desktop screenshot, and a page title or URL that contains the key are all outside it.
+- **Keys the rules miss.** A key in a format no rule matches is not caught. Nothing can mask it,
+  and the guard lifts on the next page load.
+- **Frames and shadow DOM.** The extension reads only the top frame's light DOM.
+- **The extension id.** The id is fixed by the public key in `manifest.json`, so anyone can load an
+  extension with the same id. `allowed_origins` keeps other extensions and web pages away from the
+  host, but it does not prove the caller is this extension. Code already running as you can store
+  a value in an armed catch, and it could read your pockets anyway.
 
 ## Where pockets live
 

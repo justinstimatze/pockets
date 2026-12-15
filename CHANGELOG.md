@@ -2,16 +2,21 @@
 
 ## Unreleased
 
-- `pockets grab NAME --wait [SECS]`, started before a key is copied, takes the next copy that looks
-  like a key, so an agent can collect it without asking you to run anything.
-- `pockets catch NAME [SECS] [--tab ID] [--vendor V]` waits for the browser extension to send the
-  next key shown on a vendor page and stores it as NAME. `pockets armed` reports whether a catch
-  covers a tab.
+- `pockets grab NAME --wait [SECS] [--tab ID] [--match REGEX]`, started before a key is copied,
+  takes the next copy that looks like a key, so an agent can collect it without asking you to run
+  anything. It ignores values already in a pocket.
+- `pockets catch NAME --tab ID --vendor V [SECS]` waits for the browser extension to send a key
+  newly shown in that tab and stores it as NAME. Only a key first seen while the catch is armed
+  counts, and two different keys make it fail. `pockets armed` reports whether a tab may be
+  showing a key.
 - `extension/`: a Chrome extension that finds a newly shown key on an allowlisted vendor page and
   sends it to `pockets-host` over native messaging, then masks it on the page.
 - `pockets-host`: the native messaging host. `make install-extension` registers it.
-- `hooks/claude-chrome-guard.sh`: blocks Claude in Chrome page reads on a tab while a catch is armed
-  for it.
+- `hooks/claude-chrome-guard.sh`: blocks Claude in Chrome tools that return page content on a tab
+  that may be showing a key, from when a catch is armed until the key is masked or the tab loads a
+  new page. It fails closed.
+- `hooks/claude-code-guard.sh` also blocks commands that name a pocket's file by its path.
+- `SECURITY.md` describes the extension's and the hooks' trust boundaries.
 
 ## v0.1.0
 

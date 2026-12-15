@@ -67,42 +67,82 @@ wait $wpid; check "wait exits 0 once a key is copied" "$?" "0"
 check "wait stores the copied key" "$($p get w)" "fresh-key-0123456789abcdef"
 check "wait clears the clipboard" "$(cat "$clip")" ""
 check "wait never prints the value" "$(grep -c fresh-key "$work/wait.err")" "0"
+$p set held "held-key-0123456789abcdef"
+fp grab w4 --wait 20 --tab 5 2>"$work/wait4.err" & wpid=$!
+for _ in $(seq 1 50); do grep -q waiting "$work/wait4.err" && break; sleep 0.1; done
+$p armed --tab 5; check "wait guards its tab" "$?" "0"
+$p armed --tab 6; check "wait does not guard another tab" "$?" "1"
+printf 'held-key-0123456789abcdef' > "$clip"; sleep 1.5
+check "wait ignores a value already in a pocket" "$($p ls | cut -f1 | grep -cx w4)" "0"
+printf '0b5f4f3c-1d2e-4a5b-9c8d-7e6f5a4b3c2d' > "$clip"; sleep 1.5
+check "wait ignores a UUID" "$($p ls | cut -f1 | grep -cx w4)" "0"
+printf 'fresh-key-9876543210fedcba' > "$clip"
+wait $wpid; check "wait takes a new key after ignored copies" "$($p get w4)" "fresh-key-9876543210fedcba"
+$p armed --tab 5; check "the tab stays guarded after the wait" "$?" "0"
+rm -f "$POCKETS_DIR/.~guard.5"; $p rm w4; $p rm held
 fp grab w3 --wait 1 2>/dev/null; check "wait times out" "$?" "1"
-check "wait leaves no lock behind" "$([ -e "$POCKETS_DIR/.waiting" ] && echo yes)" ""
+check "wait leaves no lock behind" "$([ -L "$POCKETS_DIR/.~waiting" ] && echo yes)" ""
 $p rm w
 
 # catch, armed and the native host. A message is framed as Chrome frames it: a 4-byte
 # little-endian length, then JSON.
 host=$here/pockets-host
 frame() { local n=${#1}; printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) 0 0)"; printf '%s' "$1"; }
-send() { frame "{\"value\":\"$1\",\"vendor\":\"test\",\"tab\":${2:-7}}" | "$host" | tail -c +5; }
+# send VALUE [TAB] [VENDOR]; clean TAB [fresh]
+send() { frame "{\"value\":\"$1\",\"vendor\":\"${3:-test}\",\"tab\":${2:-7}}" | "$host" | tail -c +5; }
+clean() { frame "{\"clean\":true,\"fresh\":$([ "${2:-}" = fresh ] && echo true || echo false),\"tab\":$1}" | "$host" | tail -c +5 | jq -r .guarded; }
+armwait() { for _ in $(seq 1 30); do [ -f "$POCKETS_DIR/.~catch.$1" ] && [ -s "$POCKETS_DIR/.~catch.$1" ] && return; sleep 0.1; done; }
+K=pockets-test-
 $p armed; check "armed is false with no catch" "$?" "1"
 before=$($p ls | wc -l)
-check "host refuses when nothing is armed" "$(send pockets-test-AAAAAAAAAAAAAAAAAAAAAAAA | jq -r .stored)" "false"
+check "host refuses when nothing is armed" "$(send ${K}AAAAAAAAAAAAAAAAAAAAAAAA | jq -r .stored)" "false"
 check "host stores nothing when not armed" "$($p ls | wc -l)" "$before"
-$p catch caught 5 --tab 7 2>"$work/catch.err" & cpid=$!
-for _ in $(seq 1 20); do $p armed && break; sleep 0.1; done
+$p catch x 5 2>/dev/null; check "catch requires --tab" "$?" "1"
+$p catch x 5 --tab 7 2>/dev/null; check "catch requires --vendor" "$?" "1"
+
+$p catch caught 30 --tab 7 --vendor test 2>"$work/catch.err" & cpid=$!; armwait caught
 $p armed; check "armed is true while a catch waits" "$?" "0"
 $p armed --tab 7; check "armed covers the catch's own tab" "$?" "0"
 $p armed --tab 8; check "armed does not cover another tab" "$?" "1"
-check "a key from another tab is refused" "$(send pockets-test-EEEEEEEEEEEEEEEEEEEEEEEE 8 | jq -r .stored)" "false"
-check "host stores the key while armed" "$(send pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
+$p catch caught 5 --tab 9 --vendor test 2>/dev/null; check "a second catch for the same name is refused" "$?" "1"
+$p catch other 5 --tab 7 --vendor test 2>/dev/null; check "a second catch for the same tab and vendor is refused" "$?" "1"
+check "a key from another tab is refused" "$(send ${K}EEEEEEEEEEEEEEEEEEEEEEEE 8 | jq -r .stored)" "false"
+check "a key from another vendor is refused" "$(send ${K}EEEEEEEEEEEEEEEEEEEEEEEE 7 github | jq -r .stored)" "false"
+check "an empty value is refused" "$(send '' | jq -r .stored)" "false"
+check "a value with a space is refused" "$(send 'a b' | jq -r .stored)" "false"
+check "a non-string value is refused" "$(frame '{"value":{"a":1},"vendor":"test","tab":7}' | "$host" | tail -c +5 | jq -r .stored)" "false"
+$p armed --tab 7; check "refused values leave the catch armed" "$?" "0"
+check "clean does not lift the guard while a catch is armed" "$(clean 7 fresh)" "true"
+check "host accepts the key while armed" "$(send ${K}BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
+check "host accepts the same key twice" "$(send ${K}BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
 wait $cpid; check "catch exits 0 once caught" "$?" "0"
 check "catch reports the name and size, never the value" "$(grep -c 'caught caught (37 chars)' "$work/catch.err")" "1"
-check "caught value is stored exactly" "$($p get caught)" "pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB"
-$p armed; check "a catch is spent after one key" "$?" "1"
-check "a second key is refused" "$(send pockets-test-CCCCCCCCCCCCCCCCCCCCCCCC | jq -r .stored)" "false"
-check "the second key did not overwrite the first" "$($p get caught)" "pockets-test-BBBBBBBBBBBBBBBBBBBBBBBB"
-$p catch late 1 2>/dev/null; check "catch times out with exit 1" "$?" "1"
-$p catch one 5 2>/dev/null & c1=$!; $p catch two 5 2>/dev/null & c2=$!
-for _ in $(seq 1 20); do [ -f "$POCKETS_DIR/.catch.one" ] && [ -f "$POCKETS_DIR/.catch.two" ] && break; sleep 0.1; done
-check "two untabbed catches make a key ambiguous" "$(send pockets-test-FFFFFFFFFFFFFFFFFFFFFFFF | jq -r .reason | grep -c 'more than one')" "1"
-$p catch three 5 --tab 9 2>/dev/null & c3=$!
-for _ in $(seq 1 20); do $p armed --tab 9 && [ -f "$POCKETS_DIR/.catch.three" ] && break; sleep 0.1; done
-check "a tabbed catch wins over untabbed ones" "$(send pockets-test-GGGGGGGGGGGGGGGGGGGGGGGG 9 | jq -r .name)" "three"
-wait $c3; kill $c1 $c2 2>/dev/null; wait $c1 $c2 2>/dev/null
-$p armed; check "a timed-out catch disarms" "$?" "1"
-check "host reply never contains the value" "$(send pockets-test-DDDDDDDDDDDDDDDDDDDDDDDD | grep -c DDDD)" "0"
+check "caught value is stored exactly" "$($p get caught)" "${K}BBBBBBBBBBBBBBBBBBBBBBBB"
+$p armed --tab 7; check "the tab stays guarded after the catch until the page is clean" "$?" "0"
+check "a second key is refused" "$(send ${K}CCCCCCCCCCCCCCCCCCCCCCCC | jq -r .stored)" "false"
+check "the second key did not overwrite the first" "$($p get caught)" "${K}BBBBBBBBBBBBBBBBBBBBBBBB"
+check "clean lifts the guard after a catch" "$(clean 7)" "false"
+$p armed --tab 7; check "the tab is not guarded once clean" "$?" "1"
+
+$p catch two 30 --tab 7 --vendor test 2>"$work/two.err" & cpid=$!; armwait two
+send ${K}PPPPPPPPPPPPPPPPPPPPPPPP >/dev/null; send ${K}QQQQQQQQQQQQQQQQQQQQQQQQ >/dev/null
+wait $cpid; check "two different keys fail the catch" "$?" "1"
+check "two different keys store nothing" "$($p ls | cut -f1 | grep -cx two)" "0"
+check "clean does not lift a failed catch's guard" "$(clean 7)" "true"
+check "a fresh page lifts a failed catch's guard" "$(clean 7 fresh)" "false"
+
+$p catch late 1 --tab 7 --vendor test 2>/dev/null; check "catch times out with exit 1" "$?" "1"
+$p armed --tab 7; check "a timed-out catch leaves the tab guarded" "$?" "0"
+clean 7 fresh >/dev/null
+$p armed --tab 7; check "a fresh page lifts it" "$?" "1"
+
+sp=$(sh -c 'echo $$') # a process that has already exited
+printf 'dead %s %s 7 test %s\n' 0123456789abcdef $(( $(date +%s) + 100 )) "$sp" > "$POCKETS_DIR/.~catch.dead"
+check "a dead process's catch takes no key" "$(send ${K}DDDDDDDDDDDDDDDDDDDDDDDD | jq -r .stored)" "false"
+check "a dead process's catch can be armed again" "$($p catch dead 1 --tab 7 --vendor test 2>&1 | grep -c already)" "0"
+clean 7 fresh >/dev/null
+check "host reply never contains the value" "$(send ${K}DDDDDDDDDDDDDDDDDDDDDDDD | grep -c DDDD)" "0"
+$p rm caught
 
 if [ "${POCKETS_TEST_CLIPBOARD:-}" = 1 ]; then
   export POCKETS_CLEAR_AFTER=2
