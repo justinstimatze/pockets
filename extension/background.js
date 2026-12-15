@@ -22,7 +22,16 @@ let watched = new Map(); // tab id -> when its catch was armed, in seconds (0: o
 
 // Puts the content script into a tab, unless this page already has it, and starts it. fresh says
 // the page has just loaded.
-const start = async (tab, fresh) => {
+const starting = new Map(); // tab id -> the start in progress there
+const start = (tab, fresh) => {
+  // onUpdated fires several times per load: one start at a time per tab, or two could both inject.
+  const prev = starting.get(tab) || Promise.resolve();
+  const next = prev.then(() => startNow(tab, fresh));
+  starting.set(tab, next);
+  next.finally(() => { if (starting.get(tab) === next) starting.delete(tab); });
+  return next;
+};
+const startNow = async (tab, fresh) => {
   try {
     const [{ result: loaded }] = await chrome.scripting.executeScript(
       { target: { tabId: tab }, func: () => typeof window.__pocketsCatch === "object" });
@@ -63,11 +72,16 @@ const connect = () => {
     for (const cb of pending.values()) cb(null);
     pending.clear();
     watched = new Map();
-    setTimeout(connect, retry);
+    setTimeout(() => { if (!port) connect(); }, retry);
     retry = Math.min(retry * 2, 60000);
+    // A stopped worker loses that timer; an alarm wakes it to try again.
+    chrome.alarms.create("reconnect", { delayInMinutes: 1 });
   });
 };
 connect();
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "reconnect" && !port) connect(); });
+// Listened to only so that Chrome starts the worker, and with it the host, when it starts.
+chrome.runtime.onStartup.addListener(() => {});
 
 // A page that finished loading is new, so its first report may lift a guard that waits for one. Any
 // other update retries a start that failed while the tab was busy; start does nothing twice.

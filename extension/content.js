@@ -79,9 +79,11 @@ if (typeof window.__pocketsCatch !== "object") {
     const send = (value) => {
       sent.add(value);
       chrome.runtime.sendMessage({ value }, (reply) => {
-        // The worker restarted and does not know this tab yet: try again at the next scan.
-        if (!chrome.runtime.lastError && reply && reply.reason === "tab not watched") { sent.delete(value); return; }
-        if (chrome.runtime.lastError || !reply || !reply.stored) return;
+        // Nobody decided on it (the worker restarted, the host is down or did not answer): try it
+        // again at the next scan. A value the host refused stays sent.
+        const transient = ["tab not watched", "not connected to the pockets host", "no answer from the pockets host"];
+        if (chrome.runtime.lastError || !reply || transient.includes(reply.reason)) { sent.delete(value); return; }
+        if (!reply.stored) return;
         saved.set(value, reply.name);
         scan();
       });

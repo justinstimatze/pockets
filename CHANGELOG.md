@@ -17,6 +17,10 @@
   catch was armed, rereads per-page rules after in-page navigation, and backs off when the host
   fails at start instead of restarting it every second.
 - `pockets-host` stops polling once a catch or guard has expired.
+- A key whose hand-off to the host failed (the service worker restarting, the host down) is sent
+  again at the next scan; before, it stayed on the page and the catch timed out. The extension
+  reconnects to a host that died even after Chrome has stopped its worker, using the new `alarms`
+  permission, and injects into a tab once even when Chrome reports several updates at once.
 
 ## v0.2.0
 
