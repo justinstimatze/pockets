@@ -99,12 +99,16 @@ hands it to pockets over native messaging, without the clipboard. The agent neve
     # ...the agent clicks Create in tab 123...
     # pockets: caught openai (164 chars)
 
-The extension runs only on the vendor sites listed in `extension/manifest.json`. It finds a key by
-its format, using gitleaks' patterns where gitleaks has one (see `extension/rules.js`), and sends
-each new match once to the `pockets-host` program. The vendor is worked out from the page's address
-and the match. The host keeps a key only while a catch is armed for that tab and vendor. A key that
-was already on the page before the catch was armed is refused and never sent again. If two different
-keys arrive within two seconds, neither is stored. Once stored, the key on the page is replaced with
+The extension reads a tab only while a catch is armed for it, or while that tab's guard is up.
+The `pockets-host` program stays connected while Chrome runs and tells the extension which tabs
+those are; it puts its script into them and reads nothing else. It finds a key by its format: 104
+rules generated from gitleaks' list of key formats (`extension/rules.generated.js`), plus a few
+written by hand for keys gitleaks has no rule for (`extension/rules.js`). A key with no prefix, such
+as Mistral's or Cloudflare's, is looked for only on that vendor's key page. `--vendor` takes a
+rule's id or the part before its first dash, so `--vendor github` covers `github-pat` and
+`github-fine-grained-pat`. The host keeps a key only while a catch is armed for that tab and
+vendor. A key already on the page when the catch was armed is skipped. If two different keys arrive
+within two seconds, neither is stored. Once stored, the key on the page is replaced with
 `[saved to pockets as openai]`. Several agents can share one browser, since a catch takes keys only
 from its own tab.
 
@@ -112,8 +116,13 @@ To install, from a clone:
 
 1. `make install-extension` installs `pockets-host` and registers it with Chrome.
 2. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked and choose
-   the `extension` directory. Chrome allows no other way to add an unpacked extension. The
-   extension runs from your clone, so a `git pull` changes the code Chrome runs: reload it there.
+   the `extension` directory. Chrome allows no other way to add an unpacked extension. It needs
+   Chrome 125 or later, and asks to read all sites so that it can read whichever tab a catch is
+   armed for. The extension runs from your clone, so a `git pull` changes the code Chrome runs:
+   reload it there.
+
+To update the generated rules, run `extension/gen-rules.py` on a copy of gitleaks'
+`config/gitleaks.toml`, as `make rules` does.
 
 `extension/test/index.html` is a stand-in key page for trying it without minting a real key.
 
@@ -133,7 +142,8 @@ What it does not cover:
 - **Other browser tools.** The hook covers only Claude in Chrome. A Playwright or CDP browser tool,
   a whole-desktop screenshot, and a page title or URL that contains the key are all outside it.
 - **Keys the rules miss.** A key in a format no rule matches is not caught. Nothing can mask it,
-  and the guard lifts on the next page load.
+  and the guard lifts on the next page load. Most rules come from gitleaks and have not been tried
+  against a real vendor's page.
 - **Frames and shadow DOM.** The extension reads only the top frame's light DOM.
 - **The extension id.** The id is fixed by the public key in `manifest.json`, so anyone can load an
   extension with the same id. `allowed_origins` keeps other extensions and web pages away from the

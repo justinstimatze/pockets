@@ -84,14 +84,27 @@ fp grab w3 --wait 1 2>/dev/null; check "wait times out" "$?" "1"
 check "wait leaves no lock behind" "$([ -L "$POCKETS_DIR/.~waiting" ] && echo yes)" ""
 $p rm w
 
-# catch, armed and the native host. A message is framed as Chrome frames it: a 4-byte
-# little-endian length, then JSON.
+# catch, armed and the native host. Messages are framed as Chrome frames them: a 4-byte
+# little-endian length, then JSON. The host keeps reading until its input closes.
 host=$here/pockets-host
 frame() { local n=${#1}; printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) 0 0)"; printf '%s' "$1"; }
-# send VALUE [TAB] [VENDOR]; clean TAB [fresh]
-send() { frame "{\"value\":\"$1\",\"vendor\":\"${3:-test}\",\"tab\":${2:-7}}" | "$host" | tail -c +5; }
-clean() { frame "{\"clean\":true,\"fresh\":$([ "${2:-}" = fresh ] && echo true || echo false),\"tab\":$1}" | "$host" | tail -c +5 | jq -r .guarded; }
-armwait() { for _ in $(seq 1 30); do [ -f "$POCKETS_DIR/.~catch.$1" ] && [ -s "$POCKETS_DIR/.~catch.$1" ] && return; sleep 0.1; done; }
+# Every message the host wrote, one JSON object a line.
+unframe() { python3 -c 'import sys, struct
+b = sys.stdin.buffer.read(); i = 0
+while i + 4 <= len(b):
+    n = struct.unpack("<I", b[i:i + 4])[0]; print(b[i + 4:i + 4 + n].decode()); i += 4 + n'; }
+# ask JSON: the host's answer to one request.
+ask() { frame "$1" | "$host" | unframe | jq -c 'select(.id == 1)'; }
+# send2 VALUE VALUE: both values over one connection, as the extension sends them; prints the
+# stored flags of the two answers.
+send2() { { frame "{\"id\":1,\"value\":\"$1\",\"rule\":\"test-key\",\"tab\":7}"; frame "{\"id\":2,\"value\":\"$2\",\"rule\":\"test-key\",\"tab\":7}"; } \
+  | "$host" | unframe | jq -r 'select(.id) | .stored' | tr '\n' ' '; }
+# send VALUE [TAB] [RULE]; clean TAB [fresh]
+send() { ask "{\"id\":1,\"value\":\"$1\",\"rule\":\"${3:-test-key}\",\"tab\":${2:-7}}"; }
+clean() { ask "{\"id\":1,\"clean\":true,\"fresh\":$([ "${2:-}" = fresh ] && echo true || echo false),\"tab\":$1}" | jq -r .guarded; }
+# The tabs the host tells the extension to watch, as "TAB:ARMED-OR-0" words.
+watchlist() { sleep 2 | "$host" | unframe | jq -r 'select(.watch) | .watch | map("\(.tab):\(if .armed > 0 then "armed" else 0 end)") | join(" ")'; }
+armwait() { for _ in $(seq 1 30); do [ -s "$POCKETS_DIR/.~catch.$1" ] && return; sleep 0.1; done; }
 K=pockets-test-
 $p armed; check "armed is false with no catch" "$?" "1"
 before=$($p ls | wc -l)
@@ -107,25 +120,28 @@ $p armed --tab 8; check "armed does not cover another tab" "$?" "1"
 $p catch caught 5 --tab 9 --vendor test 2>/dev/null; check "a second catch for the same name is refused" "$?" "1"
 $p catch other 5 --tab 7 --vendor test 2>/dev/null; check "a second catch for the same tab and vendor is refused" "$?" "1"
 check "a key from another tab is refused" "$(send ${K}EEEEEEEEEEEEEEEEEEEEEEEE 8 | jq -r .stored)" "false"
-check "a key from another vendor is refused" "$(send ${K}EEEEEEEEEEEEEEEEEEEEEEEE 7 github | jq -r .stored)" "false"
+check "a key from another vendor's rule is refused" "$(send ${K}EEEEEEEEEEEEEEEEEEEEEEEE 7 github-pat | jq -r .stored)" "false"
+check "the host tells the extension to watch an armed tab" "$(watchlist)" "7:armed"
 check "an empty value is refused" "$(send '' | jq -r .stored)" "false"
 check "a value with a space is refused" "$(send 'a b' | jq -r .stored)" "false"
-check "a non-string value is refused" "$(frame '{"value":{"a":1},"vendor":"test","tab":7}' | "$host" | tail -c +5 | jq -r .stored)" "false"
+check "a non-string value is refused" "$(ask '{"id":1,"value":{"a":1},"rule":"test-key","tab":7}' | jq -r .stored)" "false"
+check "answers carry the request's id" "$(frame '{"id":5,"clean":true,"tab":7}' | "$host" | unframe | jq -c 'select(.id) | .id')" "5"
 $p armed --tab 7; check "refused values leave the catch armed" "$?" "0"
 check "clean does not lift the guard while a catch is armed" "$(clean 7 fresh)" "true"
-check "host accepts the key while armed" "$(send ${K}BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
-check "host accepts the same key twice" "$(send ${K}BBBBBBBBBBBBBBBBBBBBBBBB | jq -r .name)" "caught"
+check "host accepts the key while armed, and the same key again" "$(send2 ${K}BBBBBBBBBBBBBBBBBBBBBBBB ${K}BBBBBBBBBBBBBBBBBBBBBBBB)" "true true "
 wait $cpid; check "catch exits 0 once caught" "$?" "0"
 check "catch reports the name and size, never the value" "$(grep -c 'caught caught (37 chars)' "$work/catch.err")" "1"
 check "caught value is stored exactly" "$($p get caught)" "${K}BBBBBBBBBBBBBBBBBBBBBBBB"
 $p armed --tab 7; check "the tab stays guarded after the catch until the page is clean" "$?" "0"
+check "the host keeps watching a guarded tab" "$(watchlist)" "7:0"
 check "a second key is refused" "$(send ${K}CCCCCCCCCCCCCCCCCCCCCCCC | jq -r .stored)" "false"
 check "the second key did not overwrite the first" "$($p get caught)" "${K}BBBBBBBBBBBBBBBBBBBBBBBB"
 check "clean lifts the guard after a catch" "$(clean 7)" "false"
 $p armed --tab 7; check "the tab is not guarded once clean" "$?" "1"
+check "the host stops watching it" "$(watchlist)" ""
 
 $p catch two 30 --tab 7 --vendor test 2>"$work/two.err" & cpid=$!; armwait two
-send ${K}PPPPPPPPPPPPPPPPPPPPPPPP >/dev/null; send ${K}QQQQQQQQQQQQQQQQQQQQQQQQ >/dev/null
+send2 ${K}PPPPPPPPPPPPPPPPPPPPPPPP ${K}QQQQQQQQQQQQQQQQQQQQQQQQ >/dev/null
 wait $cpid; check "two different keys fail the catch" "$?" "1"
 check "two different keys store nothing" "$($p ls | cut -f1 | grep -cx two)" "0"
 check "clean does not lift a failed catch's guard" "$(clean 7)" "true"
@@ -141,7 +157,7 @@ printf 'dead %s %s 7 test %s\n' 0123456789abcdef $(( $(date +%s) + 100 )) "$sp" 
 check "a dead process's catch takes no key" "$(send ${K}DDDDDDDDDDDDDDDDDDDDDDDD | jq -r .stored)" "false"
 check "a dead process's catch can be armed again" "$($p catch dead 1 --tab 7 --vendor test 2>&1 | grep -c already)" "0"
 clean 7 fresh >/dev/null
-check "host reply never contains the value" "$(send ${K}DDDDDDDDDDDDDDDDDDDDDDDD | grep -c DDDD)" "0"
+check "host output never contains the value" "$(frame "{\"id\":1,\"value\":\"${K}DDDDDDDDDDDDDDDDDDDDDDDD\",\"rule\":\"test-key\",\"tab\":7}" | "$host" | grep -c DDDD)" "0"
 $p rm caught
 
 if [ "${POCKETS_TEST_CLIPBOARD:-}" = 1 ]; then

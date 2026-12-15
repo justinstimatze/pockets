@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The extension reads only a tab that a catch is armed for (or whose guard is up). `pockets-host`
+  now stays connected while Chrome runs and tells the extension which tabs those are; the
+  extension asks for all sites so that it can read any of them, and Chrome 125 or later.
+- 104 rules are generated from gitleaks' key formats (`extension/gen-rules.py`, `make rules`), so a
+  catch works for providers beyond the hand-listed ones. Rules have ids; `--vendor` takes an id or
+  the part before its first dash. Added hand-written rules for Groq, OpenRouter, Replicate and xAI.
+- `pockets watched` lists the tabs the extension should read.
+
 - `pockets grab NAME --wait [SECS] [--tab ID] [--match REGEX]`, started before a key is copied,
   takes the next copy that looks like a key, so an agent can collect it without asking you to run
   anything. It ignores values already in a pocket.
