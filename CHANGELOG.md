@@ -1,30 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
-- The extension reads only a tab that a catch is armed for (or whose guard is up). `pockets-host`
-  now stays connected while Chrome runs and tells the extension which tabs those are; the
-  extension asks for all sites so that it can read any of them, and Chrome 125 or later.
-- 104 rules are generated from gitleaks' key formats (`extension/gen-rules.py`, `make rules`), so a
-  catch works for providers beyond the hand-listed ones. Rules have ids; `--vendor` takes an id or
-  the part before its first dash. Added hand-written rules for Groq, OpenRouter, Replicate and xAI.
-- `pockets watched` lists the tabs the extension should read.
-
-- `pockets grab NAME --wait [SECS] [--tab ID] [--match REGEX]`, started before a key is copied,
-  takes the next copy that looks like a key, so an agent can collect it without asking you to run
-  anything. It ignores values already in a pocket.
-- `pockets catch NAME --tab ID --vendor V [SECS]` waits for the browser extension to send a key
-  newly shown in that tab and stores it as NAME. Only a key first seen while the catch is armed
-  counts, and two different keys make it fail. `pockets armed` reports whether a tab may be
-  showing a key.
-- `extension/`: a Chrome extension that finds a newly shown key on an allowlisted vendor page and
-  sends it to `pockets-host` over native messaging, then masks it on the page.
-- `pockets-host`: the native messaging host. `make install-extension` registers it.
-- `hooks/claude-chrome-guard.sh`: blocks Claude in Chrome tools that return page content on a tab
-  that may be showing a key, from when a catch is armed until the key is masked or the tab loads a
-  new page. It fails closed.
+- `pockets catch NAME --tab ID --vendor V [SECS]` takes a key newly shown in a Chrome tab and stores
+  it, with no copy and no paste. It needs the extension in `extension/` and its native messaging
+  host, `pockets-host`, which `make install-extension` registers. A key already on the page before
+  the catch was armed is skipped, and two different keys fail the catch. The stored key is masked
+  on the page.
+- The extension reads a tab only while a catch is armed for it or its guard is up. It needs
+  Chrome 125 or later and access to all sites.
+- Keys are found by format: rules generated from gitleaks' key formats (`make rules`), plus
+  hand-written ones for keys with no prefix and for Groq, OpenRouter, Replicate and xAI.
+  `--vendor` takes a rule id or the part before its first dash, such as `github`.
+- `pockets grab NAME --wait [SECS] [--tab ID] [--match REGEX]`, started before you copy a key, takes
+  the next copied value that looks like a key. It ignores values already in a pocket.
+- `hooks/claude-chrome-guard.sh` blocks Claude in Chrome tools that return page content on a tab
+  that may be showing a key, until the key is masked or the tab loads a new page. It fails closed.
+  `pockets armed` and `pockets watched` report which tabs those are.
 - `hooks/claude-code-guard.sh` also blocks commands that name a pocket's file by its path.
-- `SECURITY.md` describes the extension's and the hooks' trust boundaries.
+- `SECURITY.md` describes the trust boundaries of the extension and the hooks.
+
+## v0.1.1
+
+- README: the clipboard prerequisite comes first, and it says which commands need a clone.
 
 ## v0.1.0
 
