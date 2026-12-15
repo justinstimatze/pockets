@@ -1,94 +1,121 @@
-// Watches an allowlisted vendor page for a key that matches its rule. Each new match is sent once
-// to the background worker. The native host keeps it only while `pockets catch` is armed for this
-// tab, so a key already on the page before the catch was armed is refused and is never sent again.
-// Once the host has a key, every copy of it on the page (text, form values and attributes) is
-// replaced with a note saying where it went.
+// Put into a tab by the background worker while a catch is armed for it or its guard is up, and
+// into each page that loads in it meanwhile. It looks for a key matching a rule for this page.
 //
-// It also reports when the page shows no key: once when the page loads, and when the last key on it
-// is masked. The host lifts the tab's guard on that report, so the agent can read the page again.
-// While the host answers that the tab is still guarded, the report is repeated every 2 s.
-/* global POCKETS_RULES */
-(() => {
-  const rules = POCKETS_RULES.filter(
-    (r) => r.hosts.includes(location.hostname) && (!r.path || r.path.test(location.pathname)));
-  if (rules.length === 0) return;
-  const MAX_SENT = 20; // a page cannot make the extension start more host processes than this
+// A key already on the page before the catch was armed is never sent: when this page loaded before
+// the arming (or no catch is armed), the keys of the first scan are noted and skipped. Each other
+// key is sent once; the host keeps it only while the catch is armed. Once the host has a key, every
+// copy of it on the page (text, form values and attributes) is replaced with a note saying where it
+// went.
+//
+// It also reports when the page shows no key: at the first scan, and when the last key on it is
+// masked. The host lifts the tab's guard on that report. While the host answers that the tab is
+// still guarded, the report is repeated every 2 s.
+/* global pocketsRulesFor, pocketsKey */
+if (typeof window.__pocketsCatch !== "object") {
+  window.__pocketsCatch = (() => {
+    const rules = pocketsRulesFor(location);
+    const MAX_SENT = 20; // a page cannot make the extension send more than this
+    const sent = new Set(); // values already sent, or seen before the arming
+    const saved = new Map(); // value -> pocket name
+    let dirty = null; // whether the page showed a key at the last scan; null before the first
+    let fresh = false; // whether the first scan's report may say the page has just loaded
+    let baseline = false; // whether the first scan's keys predate the arming
+    let pinging = false;
+    let running = false;
+    let interval = null;
+    let timer = null;
 
-  const sent = new Set(); // values already sent, whatever the answer
-  const saved = new Map(); // value -> pocket name
-  let dirty = null; // whether the page showed a key at the last scan; null before the first
-  let pinging = false;
+    const mask = (text) => {
+      for (const [value, name] of saved) text = text.split(value).join(`[saved to pockets as ${name}]`);
+      return text;
+    };
 
-  const mask = (text) => {
-    for (const [value, name] of saved) text = text.split(value).join(`[saved to pockets as ${name}]`);
-    return text;
-  };
-
-  const maskPage = () => {
-    if (saved.size === 0 || !document.body) return;
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const m = mask(n.nodeValue);
-      if (m !== n.nodeValue) n.nodeValue = m;
-    }
-    for (const el of document.body.querySelectorAll("*")) {
-      if ("value" in el && typeof el.value === "string") {
-        const m = mask(el.value);
-        if (m !== el.value) el.value = m;
+    const maskPage = () => {
+      if (saved.size === 0 || !document.body) return;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const m = mask(n.nodeValue);
+        if (m !== n.nodeValue) n.nodeValue = m;
       }
-      for (const a of el.attributes) {
-        const m = mask(a.value);
-        if (m !== a.value) el.setAttribute(a.name, m);
+      for (const el of document.body.querySelectorAll("*")) {
+        if ("value" in el && typeof el.value === "string") {
+          const m = mask(el.value);
+          if (m !== el.value) el.value = m;
+        }
+        for (const a of el.attributes) {
+          const m = mask(a.value);
+          if (m !== a.value) el.setAttribute(a.name, m);
+        }
       }
-    }
-  };
+    };
 
-  // Every rule match in the page's visible text and in form fields a person can see.
-  const matches = () => {
-    const texts = [document.body ? document.body.innerText : ""];
-    for (const el of document.querySelectorAll("input, textarea")) {
-      if (el.type !== "hidden" && el.getClientRects().length > 0) texts.push(el.value);
-    }
-    const found = new Set();
-    for (const text of texts) {
-      for (const r of rules) for (const m of text.matchAll(r.pattern)) found.add(m[0]);
-    }
-    return found;
-  };
+    // Every rule match in the page's visible text and in form fields a person can see.
+    const matches = () => {
+      const texts = [document.body ? document.body.innerText : ""];
+      for (const el of document.querySelectorAll("input, textarea")) {
+        if (el.type !== "hidden" && el.getClientRects().length > 0) texts.push(el.value);
+      }
+      const found = new Set();
+      for (const text of texts) {
+        for (const r of rules) {
+          for (const m of text.matchAll(r.pattern)) { const k = pocketsKey(r, m); if (k) found.add(k); }
+        }
+      }
+      return found;
+    };
 
-  const report = (fresh) => {
-    if (pinging) return;
-    pinging = true;
-    const go = (f) => chrome.runtime.sendMessage({ clean: true, fresh: f }, (reply) => {
-      if (chrome.runtime.lastError || !reply || !reply.guarded) { pinging = false; return; }
-      setTimeout(() => { if (dirty) pinging = false; else go(false); }, 2000);
+    const report = (isFresh) => {
+      if (pinging) return;
+      pinging = true;
+      const go = (f) => chrome.runtime.sendMessage({ clean: true, fresh: f }, (reply) => {
+        if (chrome.runtime.lastError || !reply || !reply.guarded || !running) { pinging = false; return; }
+        setTimeout(() => { if (dirty || !running) pinging = false; else go(false); }, 2000);
+      });
+      go(isFresh);
+    };
+
+    const send = (value) => {
+      sent.add(value);
+      chrome.runtime.sendMessage({ value }, (reply) => {
+        if (chrome.runtime.lastError || !reply || !reply.stored) return;
+        saved.set(value, reply.name);
+        scan();
+      });
+    };
+
+    const scan = () => {
+      if (!running) return;
+      maskPage();
+      const found = matches();
+      if (dirty === null && baseline) for (const v of found) sent.add(v);
+      for (const v of found) if (!sent.has(v) && sent.size < MAX_SENT) send(v);
+      const now = found.size > 0;
+      if (!now && dirty !== false) report(dirty === null && fresh);
+      dirty = now;
+    };
+
+    const soon = () => { if (!timer) timer = setTimeout(() => { timer = null; scan(); }, 150); };
+    const observer = new MutationObserver(soon);
+
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.start) {
+        // A page that loaded before the catch was armed may already show keys put there by
+        // anyone; they are skipped. armed 0 means no catch, only a guard.
+        baseline = msg.armed === 0 || performance.timeOrigin / 1000 < msg.armed;
+        if (!running) {
+          fresh = msg.fresh === true;
+          running = true;
+          observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+          // Some pages set an input's value without changing the DOM, which the observer cannot see.
+          interval = setInterval(scan, 1000);
+          scan();
+        }
+      } else if (msg && msg.stop) {
+        running = false;
+        observer.disconnect();
+        clearInterval(interval);
+      }
     });
-    go(fresh);
-  };
-
-  const send = (value) => {
-    sent.add(value);
-    chrome.runtime.sendMessage({ value }, (reply) => {
-      if (chrome.runtime.lastError || !reply || !reply.stored) return;
-      saved.set(value, reply.name);
-      scan();
-    });
-  };
-
-  const scan = () => {
-    maskPage();
-    const found = matches();
-    for (const v of found) if (!sent.has(v) && sent.size < MAX_SENT) send(v);
-    const now = found.size > 0;
-    if (!now && dirty !== false) report(dirty === null);
-    dirty = now;
-  };
-
-  let timer = null;
-  const soon = () => { if (!timer) timer = setTimeout(() => { timer = null; scan(); }, 150); };
-  new MutationObserver(soon).observe(document.documentElement,
-    { childList: true, subtree: true, characterData: true });
-  // Some pages set an input's value without changing the DOM, which the observer cannot see.
-  setInterval(scan, 1000);
-  scan();
-})();
+    return {};
+  })();
+}

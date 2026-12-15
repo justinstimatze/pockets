@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # pockets-host: the Chrome native messaging host for the pockets catch extension.
 #
-# Chrome starts it once per message. It reads one message, a 4-byte length in native byte order
-# followed by that many bytes of JSON, and answers with one. Two kinds of message come from the
-# extension's background worker:
+# The extension keeps one connection open, so Chrome runs this for as long as it runs. Messages
+# both ways are a 4-byte length in native byte order followed by that many bytes of JSON.
 #
-#   {"value", "vendor", "tab"}   a key-shaped value seen in a tab, passed to `pockets _deliver`,
-#                                which keeps it only while `pockets catch` is armed for that tab
-#                                and vendor. Answer: {"stored": true, "name"} or {"stored": false,
-#                                "reason"}.
-#   {"clean": true, "fresh", "tab"}  the tab shows no key; passed to `pockets _clean`, which may
-#                                lift the tab's guard. Answer: {"guarded": true|false}.
+# It tells the extension which tabs to scan: {"watch": [{"tab", "armed"}]}, sent whenever the
+# list changes. A tab is on it while `pockets catch` is armed for it ("armed" is when, in seconds)
+# or while its guard is up ("armed" is 0). The extension scans no other tab.
+#
+# It answers two requests, each carrying an "id" that its answer repeats:
+#   {"id", "value", "rule", "tab"}   a value the extension found in a watched tab, with the id of
+#                                    the rule that found it. Passed to `pockets _deliver`, which
+#                                    keeps it only while a catch is armed for that tab and that
+#                                    rule's vendor. Answer: {"id", "stored": true, "name"} or
+#                                    {"id", "stored": false, "reason"}.
+#   {"id", "clean": true, "fresh", "tab"}   the tab shows no key; passed to `pockets _clean`, which
+#                                    may lift its guard. Answer: {"id", "guarded": true|false}.
 #
 # The value is never written anywhere but the pockets directory, and never logged or echoed.
 # It runs pockets from its own directory, so install both side by side (make install does).
@@ -18,34 +23,73 @@
 set -uo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
+p=$here/pockets
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pockets-host.XXXXXX") || exit 1
 
-# Every byte order Chrome runs on for this host (x86-64, arm64) is little-endian.
-reply() {
-  local s=$1 n
+# Writes one message. It is built in a file and written with one cat, so a message from the watch
+# loop and an answer from the main loop cannot interleave: a pipe write of up to 4096 bytes is
+# atomic. Every byte order Chrome runs on for this host (x86-64, arm64) is little-endian.
+send() {
+  local s=$1 n f
   n=$(LC_ALL=C; printf '%s' "${#s}")
-  printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) $(((n >> 16) & 255)) $(((n >> 24) & 255)))"
-  printf '%s' "$s"
-  exit 0
+  f=$(mktemp "$tmp/m.XXXXXX") || return
+  { printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((n & 255)) $(((n >> 8) & 255)) $(((n >> 16) & 255)) $(((n >> 24) & 255)))"
+    printf '%s' "$s"; } > "$f"
+  cat "$f"
+  rm -f "$f"
 }
-refuse() { reply "$(jq -cn --arg r "$1" '{stored:false,reason:$r}')"; }
 
-command -v jq >/dev/null || reply '{"stored":false,"guarded":true,"reason":"jq is not installed"}'
-len=$(dd bs=1 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
-[[ $len =~ ^[0-9]+$ ]] && [ "$len" -gt 0 ] && [ "$len" -le 65536 ] || refuse "bad message length"
-msg=$(dd bs=1 count="$len" 2>/dev/null)
+if ! command -v jq >/dev/null; then send '{"error":"jq is not installed"}'; rm -rf "$tmp"; exit 1; fi
+d=$("$p" _dir 2>/dev/null) || { send '{"error":"pockets cannot use its directory"}'; rm -rf "$tmp"; exit 1; }
 
-tab=$(printf '%s' "$msg" | jq -r '.tab | numbers | tostring' 2>/dev/null)
-[[ $tab =~ ^[0-9]+$ ]] || refuse "no tab"
+# Sends the watch list when it changes. With no catch or guard files it costs no process.
+watch_loop() {
+  local last="" cur f any
+  while kill -0 "$main" 2>/dev/null; do
+    any=0
+    for f in "$d"/.~catch.* "$d"/.~guard.*; do [ -e "$f" ] && { any=1; break; }; done
+    if [ $any = 1 ]; then cur=$("$p" watched 2>/dev/null | sort -n); else cur=""; fi
+    if [ "$cur" != "$last" ]; then
+      send "$(printf '%s' "$cur" | jq -Rnc '{watch: [inputs | select(length > 0) | split(" ") | {tab: (.[0] | tonumber), armed: (.[1] | tonumber)}]}')"
+      last=$cur
+    fi
+    sleep 0.5
+  done
+}
 
-if [ "$(printf '%s' "$msg" | jq -r '.clean == true' 2>/dev/null)" = true ]; then
-  fresh=$(printf '%s' "$msg" | jq -r 'if .fresh == true then "fresh" else "" end')
-  out=$("$here/pockets" _clean "$tab" "$fresh" 2>/dev/null) || out=guarded
-  reply "$(jq -cn --arg o "$out" '{guarded: ($o != "clear")}')"
-fi
+# shellcheck disable=SC2016 # $id, $o and the rest are jq variables
+answer() {
+  local msg=$1 id tab out fresh rule
+  id=$(printf '%s' "$msg" | jq -c '.id | numbers' 2>/dev/null); [ -n "$id" ] || id=null
+  reply() { send "$(jq -cn --argjson id "$id" "$@")"; }
+  tab=$(printf '%s' "$msg" | jq -r '.tab | numbers | tostring' 2>/dev/null)
+  [[ $tab =~ ^[0-9]+$ ]] || { reply '{id:$id,stored:false,guarded:true,reason:"no tab"}'; return; }
+  if [ "$(printf '%s' "$msg" | jq -r '.clean == true' 2>/dev/null)" = true ]; then
+    fresh=$(printf '%s' "$msg" | jq -r 'if .fresh == true then "fresh" else "" end')
+    out=$("$p" _clean "$tab" "$fresh" 2>/dev/null) || out=guarded
+    reply --arg o "$out" '{id:$id,guarded:($o != "clear")}'
+    return
+  fi
+  rule=$(printf '%s' "$msg" | jq -r '.rule | strings' 2>/dev/null)
+  [[ $rule =~ ^[a-z0-9-]+$ ]] || { reply '{id:$id,stored:false,reason:"no rule"}'; return; }
+  if out=$(printf '%s' "$msg" | jq -j '.value | strings' | "$p" _deliver "$tab" "$rule" 2>/dev/null); then
+    reply --arg n "$out" '{id:$id,stored:true,name:$n}'
+  else
+    reply --arg r "${out:-not stored}" '{id:$id,stored:false,reason:$r}'
+  fi
+}
 
-vendor=$(printf '%s' "$msg" | jq -r '.vendor | strings' 2>/dev/null)
-[[ $vendor =~ ^[a-z0-9-]+$ ]] || refuse "no vendor"
-if out=$(printf '%s' "$msg" | jq -j '.value | strings' | "$here/pockets" _deliver "$tab" "$vendor" 2>/dev/null); then
-  reply "$(jq -cn --arg n "$out" '{stored:true,name:$n}')"
-fi
-refuse "${out:-not stored}"
+main=$$
+watch_loop &
+wpid=$!
+trap 'kill "$wpid" 2>/dev/null; rm -rf "$tmp"' EXIT
+while :; do
+  len=$(dd bs=1 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
+  [ -n "$len" ] || break # Chrome closed the connection
+  if [[ $len =~ ^[0-9]+$ ]] && [ "$len" -gt 0 ] && [ "$len" -le 65536 ]; then
+    answer "$(dd bs=1 count="$len" 2>/dev/null)"
+  else
+    send '{"error":"bad message length"}'
+    break
+  fi
+done

@@ -220,7 +220,7 @@ case "$cmd" in
     # value already on the page cannot fill a later catch. Values sent while armed are kept as
     # candidates (.~cand.NONCE.*). Two seconds after the first, the catch closes: one distinct
     # value is stored as NAME, two or more are all dropped. The catch file .~catch.NAME holds the
-    # name, nonce, expiry, tab, vendor and this process's pid, never a value. A guard file,
+    # name, nonce, expiry, tab, vendor, this process's pid and the time it was armed, never a value. A guard file,
     # .~guard.TAB, keeps browser reads on the tab blocked until the extension reports that the tab
     # shows no key; if nothing was stored, until the tab loads a new page.
     n=$(name "${1:-}"); shift
@@ -239,7 +239,7 @@ case "$cmd" in
     now=$(date +%s)
     for f in "$d"/.~catch.*; do
       [ -f "$f" ] || continue
-      read -r cn cnonce cexp ctab cvendor cpid < "$f" || continue
+      read -r cn cnonce cexp ctab cvendor cpid _ < "$f" || continue
       if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then
         rm -f "$f" "$d"/.~cand."$cnonce".*; continue
       fi
@@ -249,7 +249,7 @@ case "$cmd" in
     f=$d/.~catch.$n
     nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     exp=$(( now + t ))
-    (set -C; printf '%s %s %s %s %s %s\n' "$n" "$nonce" "$exp" "$tab" "$vendor" "$$" > "$f") 2>/dev/null \
+    (set -C; printf '%s %s %s %s %s %s %s\n' "$n" "$nonce" "$exp" "$tab" "$vendor" "$$" "$now" > "$f") 2>/dev/null \
       || die "a catch for $n is already armed"
     guard "$tab" $(( exp + 600 )) live
     close() { if [ "$(cut -d' ' -f2 "$f" 2>/dev/null)" = "$nonce" ]; then rm -f "$f"; fi; }
@@ -284,7 +284,7 @@ case "$cmd" in
     now=$(date +%s)
     for f in "$d"/.~catch.*; do
       [ -f "$f" ] || continue
-      read -r _ _ cexp ctab _ cpid < "$f" || continue
+      read -r _ _ cexp ctab _ cpid _ < "$f" || continue
       if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
       [ "$tab" = - ] || [ "$ctab" = "$tab" ] && exit 0
     done
@@ -299,20 +299,44 @@ case "$cmd" in
     kill -0 "${l%%:*}" 2>/dev/null || exit 1
     [ "$tab" = - ] || [ "${l#*:}" = - ] || [ "${l#*:}" = "$tab" ] && exit 0
     exit 1 ;;
+  _dir)
+    dir ;;
+  watched)
+    # Prints one line per tab the browser extension should scan, "TAB ARMED": a tab with a catch
+    # armed (ARMED is when, in seconds since 1970) or a guard up (ARMED is 0). Used by pockets-host.
+    d=$(dir) || exit 1
+    now=$(date +%s)
+    seen=" "
+    for f in "$d"/.~catch.*; do
+      [ -f "$f" ] || continue
+      read -r _ _ cexp ctab _ cpid carmed _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      [[ $ctab =~ ^[0-9]+$ ]] || continue
+      printf '%s %s\n' "$ctab" "${carmed:-0}"; seen="$seen$ctab "
+    done
+    for f in "$d"/.~guard.*; do
+      gt=${f##*/.~guard.}
+      [[ $gt =~ ^[0-9]+$ ]] && [ -f "$f" ] || continue
+      read -r gexp _ < "$f" || continue
+      [ "$now" -lt "${gexp:-0}" ] || continue
+      case "$seen" in *" $gt "*) ;; *) printf '%s 0\n' "$gt"; seen="$seen$gt " ;; esac
+    done ;;
   _deliver)
-    # Called by pockets-host as `_deliver TAB VENDOR` with a value on stdin. The value is kept as a
-    # candidate of the catch armed for that tab and vendor, if there is one; `catch` decides.
-    tab=${1:-} vendor=${2:-}
-    [[ $tab =~ ^[0-9]+$ && $vendor =~ ^[a-z0-9-]+$ ]] || { echo "no tab or vendor"; exit 3; }
+    # Called by pockets-host as `_deliver TAB RULE` with a value on stdin, RULE being the id of the
+    # extension rule that found it. The value is kept as a candidate of the catch armed for that
+    # tab whose vendor the rule belongs to, if there is one; `catch` decides.
+    tab=${1:-} rule=${2:-}
+    [[ $tab =~ ^[0-9]+$ && $rule =~ ^[a-z0-9-]+$ ]] || { echo "no tab or rule"; exit 3; }
     d=$(dir) || exit 1
     v=$(head -c 4097; printf x); v=${v%x}
     [[ ${#v} -le 4096 && $v =~ ^[[:graph:]]+$ ]] || { echo "not a key"; exit 3; }
     now=$(date +%s)
     for f in "$d"/.~catch.*; do
       [ -f "$f" ] || continue
-      read -r cn nonce cexp ctab cvendor cpid < "$f" || continue
-      if [ "$now" -ge "${cexp:-0}" ] || [ "$ctab" != "$tab" ] || [ "$cvendor" != "$vendor" ] \
-        || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      read -r cn nonce cexp ctab cvendor cpid _ < "$f" || continue
+      if [ "$now" -ge "${cexp:-0}" ] || [ "$ctab" != "$tab" ] || ! kill -0 "${cpid:-x}" 2>/dev/null; then continue; fi
+      # The rule's id, or the part of it before a dash: --vendor github takes a github-pat.
+      [ "$cvendor" = "$rule" ] || [[ $rule == "$cvendor"-* ]] || continue
       c=$d/.~cand.$nonce.$$
       printf '%s' "$v" > "$d/.~tmp.$$"
       mv -f "$d/.~tmp.$$" "$c"
@@ -336,7 +360,7 @@ case "$cmd" in
     now=$(date +%s)
     for c in "$d"/.~catch.*; do
       [ -f "$c" ] || continue
-      read -r _ _ cexp ctab _ cpid < "$c" || continue
+      read -r _ _ cexp ctab _ cpid _ < "$c" || continue
       [ "$ctab" = "$tab" ] && [ "$now" -lt "${cexp:-0}" ] && kill -0 "${cpid:-x}" 2>/dev/null && { echo guarded; exit 0; }
     done
     read -r gexp mode < "$f" || mode=nav

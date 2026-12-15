@@ -35,8 +35,9 @@ environment. `ls` prints names and sizes, never values, and error messages never
 a rejected name.
 
 **What it runs.** `grab` and `use` run one clipboard tool found on your `PATH` (`wl-copy`/`wl-paste`,
-`pbcopy`/`pbpaste`, `xclip` or `xsel`). `pockets-host` runs `jq`, `od` and `dd`, and `pockets` from
-its own directory.
+`pbcopy`/`pbpaste`, `xclip` or `xsel`). `pockets-host` runs `jq`, `od`, `dd` and `mktemp`, and
+`pockets` from its own directory. It stays running while Chrome is connected to it, and checks the
+pockets directory for catches every half second.
 
 **`grab --wait`.** It takes the first copy that changes the clipboard and looks like a key (one
 word, 20 or more characters, with a letter and a digit, and not a URL, a path or a UUID), or that
@@ -46,10 +47,13 @@ it still holds that value. Only one wait runs at a time.
 
 **The catch extension.** These are its trust boundaries:
 
-- The content script runs on the vendor sites in `extension/manifest.json`. It reads the whole
-  page's text there, and sends each value matching a rule to the background worker.
-- The background worker sends a value on to `pockets-host` only if a rule for the sending tab's own
-  address matches the whole value. It names the vendor itself.
+- The extension may read every site, but reads a tab only while `pockets-host` names it: while a
+  catch is armed for it or its guard is up. Then its content script reads the page's text and form
+  values and sends each value matching a rule to the background worker. A value already on the page
+  when the catch was armed is not sent.
+- The background worker sends a value on to `pockets-host` only from a named tab, and only if a rule
+  for that tab's address matches the whole value. It sends the rule's id, never a vendor the page
+  side named.
 - `pockets-host` keeps a value only while `pockets catch` is armed for that tab and vendor, and
   only a value first seen while armed. Any page on a listed site can show key-shaped text, but text
   shown before arming cannot fill the catch. Two different values make the catch fail, rather than

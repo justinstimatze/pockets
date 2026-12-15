@@ -1,31 +1,18 @@
 {
   "manifest_version": 3,
   "name": "pockets catch",
-  "version": "0.1.0",
-  "description": "Sends a newly shown API key on an allowlisted vendor page to a local pocket over native messaging, when one is armed with pockets catch.",
+  "version": "0.2.0",
+  "description": "Sends a newly shown API key to a local pocket over native messaging. Reads only a tab that pockets catch is armed for.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyTtoAL0WSMPmm40UUrL972aFRKbg66vG+PoVFIysApf0cRoPDuf8EJvLYrjzue6f0nM8wT3gH3FZq2uwu2IVgUMIYjYh8q14yKYNxwfvbrTOT6HxIhRNSG+d3WUCfFqd7QpQVa6+ymwL6JN32bvlvHBgVcMhEOemG9vXN0E7rhyDfYdN2vJc5/ZYd5hzKeq9YCsgt/zLSuqycqGsS/luQpDdj/DDQCHQv7tOUfvNi4J1TEv/RabQ0eumK/dNc9f7KCSazeoLH5BcX1UunJ+nuEUk1cUB6gfVpIOBpVtlY9QrWCIBpIoslyFPHp8wSGMgysu/QczU1ulSySnp2comrQIDAQAB",
-  "permissions": ["nativeMessaging"],
-  "background": { "service_worker": "background.js" },
-  "content_scripts": [
-    {
-      "matches": [
-        "https://github.com/*",
-        "https://platform.claude.com/*",
-        "https://console.anthropic.com/*",
-        "https://admin.mistral.ai/*",
-        "https://console.mistral.ai/*",
-        "https://huggingface.co/*",
-        "https://linear.app/*",
-        "https://console.cloud.google.com/*",
-        "https://app.axiom.co/*",
-        "https://platform.openai.com/*",
-        "https://login.tailscale.com/*",
-        "https://dash.cloudflare.com/*",
-        "http://127.0.0.1/*",
-        "http://localhost/*"
-      ],
-      "js": ["rules.js", "content.js"],
-      "run_at": "document_idle"
-    }
-  ]
+  "permissions": [
+    "nativeMessaging",
+    "scripting"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "minimum_chrome_version": "125"
 }
